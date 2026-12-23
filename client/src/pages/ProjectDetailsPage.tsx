@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, Calendar, Edit3, Trash2, Users } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { connectSocket, getSocket } from '../lib/socket';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { useToast } from '../context/ToastContext';
 import { ProjectStatusBadge } from '../components/ui/Badge';
@@ -43,6 +44,26 @@ export function ProjectDetailsPage() {
   useEffect(() => {
     loadProject();
   }, [loadProject]);
+
+  useEffect(() => {
+    const socket = getSocket() || connectSocket();
+    if (!socket || !projectId) return;
+    const onUpdated = (updated: Project) => {
+      if (updated._id === projectId) setProject(updated);
+    };
+    const onDeleted = ({ projectId: deletedId }: { projectId: string }) => {
+      if (deletedId === projectId) {
+        toast('Project was deleted', 'info');
+        navigate('/projects');
+      }
+    };
+    socket.on('project:updated', onUpdated);
+    socket.on('project:deleted', onDeleted);
+    return () => {
+      socket.off('project:updated', onUpdated);
+      socket.off('project:deleted', onDeleted);
+    };
+  }, [projectId, navigate, toast]);
 
   const handleDelete = async () => {
     if (!project) return;

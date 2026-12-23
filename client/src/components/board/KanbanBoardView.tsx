@@ -1,6 +1,27 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { motion } from 'framer-motion';
+import {
+  DndContext,
+  DragOverlay,
+  KeyboardSensor,
+  PointerSensor,
+  TouchSensor,
+  closestCorners,
+  useDroppable,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+  type DragOverEvent,
+  type DragStartEvent,
+} from '@dnd-kit/core';
+import {
+  SortableContext,
+  arrayMove,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy,
+} from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
 import {
   Plus,
   Search,
@@ -12,9 +33,11 @@ import {
   List,
   ArrowRight,
   GripVertical,
+  RotateCcw,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
-import { getSocket } from '../../lib/socket';
+import { connectSocket, getSocket } from '../../lib/socket';
+import { toLocalDateKey } from '../../lib/constants';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import { useToast } from '../../context/ToastContext';
 import { Avatar } from '../ui/Avatar';
@@ -22,7 +45,7 @@ import { PriorityBadge, StatusBadge } from '../ui/Badge';
 import { EmptyState } from '../ui/EmptyState';
 import { Skeleton } from '../ui/Skeleton';
 import { CreateTaskModal } from '../modals/CreateTaskModal';
-import type { Task, TaskStatus } from '../../types';
+import type { Task, TaskPriority, TaskStatus } from '../../types';
 
 const COLUMNS: { key: TaskStatus; label: string; dot: string; accent: string }[] = [
   { key: 'todo', label: 'To Do', dot: 'bg-slate-400', accent: 'border-t-slate-400' },
@@ -31,8 +54,235 @@ const COLUMNS: { key: TaskStatus; label: string; dot: string; accent: string }[]
   { key: 'completed', label: 'Completed', dot: 'bg-emerald-500', accent: 'border-t-emerald-500' },
 ];
 
+const PRIORITY_RANK: Record<TaskPriority, number> = {
+  urgent: 0,
+  high: 1,
+  medium: 2,
+  low: 3,
+};
+
 interface KanbanBoardViewProps {
   fixedProjectId?: string;
+}
+
+function TaskCardContent({
+  task,
+  canEdit,
+  onMoveStatus,
+  dragHandleProps,
+  isDraggingOverlay = false,
+}: {
+  task: Task;
+  canEdit: boolean;
+  onMoveStatus?: (taskId: string, target: TaskStatus) => void;
+  dragHandleProps?: Record<string, any>;
+  isDraggingOverlay?: boolean;
+}) {
+  const proj = typeof task.project === 'object' ? task.project : null;
+  const doneSubs = task.subtasks?.filter((s) => s.completed).length || 0;
+  const totalSubs = task.subtasks?.length || 0;
+  const isOverdue =
+    task.deadline && task.status !== 'completed' && new Date(task.deadline) < new Date();
+
+  return (
+    <div
+      className={`group rounded-xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-obsidian-900 p-3.5 shadow-sm transition-all ${
+        isDraggingOverlay ? 'shadow-2xl ring-2 ring-indigo-500 rotate-1' : 'hover:border-indigo-500/40'
+      }`}
+    >
+      <div className="flex items-center justify-between gap-2 mb-2">
+        <div className="flex items-center gap-1.5 min-w-0">
+          {proj && (
+            <span
+              className="w-2 h-2 rounded-full shrink-0"
+              style={{ backgroundColor: proj.color }}
+            />
+          )}
+          <span className="font-mono text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+            {task.taskKey}
+          </span>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <PriorityBadge priority={task.priority} />
+          {canEdit && dragHandleProps && (
+            <button
+              type="button"
+              {...dragHandleProps}
+              aria-label={`Drag ${task.taskKey}`}
+              className="p-0.5 rounded text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-grab active:cursor-grabbing opacity-60 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 transition-opacity touch-none"
+            >
+              <GripVertical className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      <Link
+        to={`/tasks/${task._id}`}
+        className="block text-sm font-semibold text-slate-900 dark:text-slate-100 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors line-clamp-2"
+      >
+        {task.title}
+      </Link>
+
+      {task.tags?.length > 0 && (
+        <div className="flex flex-wrap gap-1 mt-2">
+          {task.tags.slice(0, 3).map((tag) => (
+            <span
+              key={tag}
+              className="px-1.5 py-0.5 text-[10px] rounded bg-slate-100 dark:bg-white/[0.06] text-slate-600 dark:text-slate-300"
+            >
+              #{tag}
+            </span>
+          ))}
+        </div>
+      )}
+
+      <div className="flex items-center justify-between gap-2 mt-3 pt-2.5 border-t border-slate-100 dark:border-white/[0.06] text-[11px] text-slate-400">
+        <div className="flex items-center gap-2.5">
+          {task.deadline && (
+            <span className={`inline-flex items-center gap-1 ${isOverdue ? 'text-rose-500 font-semibold' : ''}`}>
+              <Calendar className="w-3 h-3" />
+              {new Date(task.deadline).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}
+            </span>
+          )}
+          {totalSubs > 0 && (
+            <span className="inline-flex items-center gap-1">
+              <CheckSquare className="w-3 h-3" />
+              {doneSubs}/{totalSubs}
+            </span>
+          )}
+          {task.attachments?.length > 0 && (
+            <span className="inline-flex items-center gap-1">
+              <Paperclip className="w-3 h-3" />
+              {task.attachments.length}
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          {canEdit && onMoveStatus && (
+            <select
+              aria-label={`Move ${task.taskKey} status`}
+              value={task.status}
+              onChange={(e) => onMoveStatus(task._id, e.target.value as TaskStatus)}
+              className="text-[10px] bg-slate-100 dark:bg-obsidian-850 rounded px-1.5 py-0.5 text-slate-600 dark:text-slate-300 outline-none"
+            >
+              {COLUMNS.map((c) => (
+                <option key={c.key} value={c.key}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
+          )}
+          {task.assignee && (
+            <Avatar name={task.assignee.name} color={task.assignee.avatarColor} size="xs" />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SortableTaskCard({
+  task,
+  canEdit,
+  onMoveStatus,
+}: {
+  task: Task;
+  canEdit: boolean;
+  onMoveStatus: (taskId: string, target: TaskStatus) => void;
+}) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id: task._id,
+    disabled: !canEdit,
+    data: { type: 'task', status: task.status },
+  });
+
+  const style: React.CSSProperties = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+    opacity: isDragging ? 0.35 : 1,
+  };
+
+  return (
+    <div ref={setNodeRef} style={style}>
+      <TaskCardContent
+        task={task}
+        canEdit={canEdit}
+        onMoveStatus={onMoveStatus}
+        dragHandleProps={canEdit ? { ...attributes, ...listeners } : undefined}
+      />
+    </div>
+  );
+}
+
+function DroppableColumn({
+  col,
+  tasks,
+  canEdit,
+  projectsAvailable,
+  onAddTask,
+  onMoveStatus,
+  isOverColumn,
+}: {
+  col: (typeof COLUMNS)[number];
+  tasks: Task[];
+  canEdit: boolean;
+  projectsAvailable: boolean;
+  onAddTask: () => void;
+  onMoveStatus: (taskId: string, target: TaskStatus) => void;
+  isOverColumn: boolean;
+}) {
+  const { setNodeRef } = useDroppable({ id: col.key, data: { type: 'column', status: col.key } });
+
+  return (
+    <div
+      ref={setNodeRef}
+      data-status={col.key}
+      className={`rounded-2xl border border-t-4 ${col.accent} transition-colors min-h-[460px] flex flex-col ${
+        isOverColumn
+          ? 'border-indigo-500 bg-indigo-50/50 dark:bg-indigo-500/10'
+          : 'border-slate-200 dark:border-white/[0.08] bg-slate-100/60 dark:bg-obsidian-900/60'
+      }`}
+    >
+      <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200/70 dark:border-white/[0.06]">
+        <div className="flex items-center gap-2">
+          <span className={`w-2 h-2 rounded-full ${col.dot}`} />
+          <h3 className="font-display font-bold text-sm">{col.label}</h3>
+          <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-white dark:bg-obsidian-850 text-slate-500 dark:text-slate-300 border border-slate-200/70 dark:border-white/10">
+            {tasks.length}
+          </span>
+        </div>
+        {canEdit && projectsAvailable && (
+          <button
+            onClick={onAddTask}
+            aria-label={`Add task to ${col.label}`}
+            className="p-1 rounded-lg text-slate-400 hover:text-indigo-500 hover:bg-white dark:hover:bg-white/5"
+          >
+            <Plus className="w-4 h-4" />
+          </button>
+        )}
+      </div>
+
+      <SortableContext items={tasks.map((t) => t._id)} strategy={verticalListSortingStrategy}>
+        <div className="p-3 space-y-2.5 flex-1">
+          {tasks.map((t) => (
+            <SortableTaskCard
+              key={t._id}
+              task={t}
+              canEdit={canEdit}
+              onMoveStatus={onMoveStatus}
+            />
+          ))}
+          {tasks.length === 0 && (
+            <div className="h-24 rounded-xl border border-dashed border-slate-300/80 dark:border-white/10 flex items-center justify-center text-xs text-slate-400">
+              Drop tasks here
+            </div>
+          )}
+        </div>
+      </SortableContext>
+    </div>
+  );
 }
 
 export function KanbanBoardView({ fixedProjectId }: KanbanBoardViewProps) {
@@ -47,12 +297,19 @@ export function KanbanBoardView({ fixedProjectId }: KanbanBoardViewProps) {
   const [projectFilter, setProjectFilter] = useState(fixedProjectId || 'all');
   const [priorityFilter, setPriorityFilter] = useState('all');
   const [assigneeFilter, setAssigneeFilter] = useState('all');
-  const [draggedTaskId, setDraggedTaskId] = useState<string | null>(null);
-  const [dragOverCol, setDragOverCol] = useState<TaskStatus | null>(null);
+  const [dueFilter, setDueFilter] = useState<'all' | 'overdue' | 'due_soon' | 'no_deadline'>('all');
+  const [sortBy, setSortBy] = useState<'manual' | 'priority' | 'deadline' | 'newest'>('manual');
+  const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
+  const [overColumn, setOverColumn] = useState<TaskStatus | null>(null);
   const [createStatus, setCreateStatus] = useState<TaskStatus>('todo');
   const [createOpen, setCreateOpen] = useState(false);
 
   const canEdit = activeWorkspace?.myRole !== 'viewer';
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 150, tolerance: 5 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
+  );
 
   useEffect(() => {
     if (fixedProjectId) setProjectFilter(fixedProjectId);
@@ -87,11 +344,11 @@ export function KanbanBoardView({ fixedProjectId }: KanbanBoardViewProps) {
   }, [fetchTasks]);
 
   useEffect(() => {
-    const socket = getSocket();
+    const socket = getSocket() || connectSocket();
     if (!socket) return;
 
     const onCreated = (task: Task) => {
-      setTasks((prev) => (prev.some((t) => t._id === task._id) ? prev : [task, ...prev]));
+      setTasks((prev) => (prev.some((t) => t._id === task._id) ? prev : [...prev, task]));
     };
     const onUpdated = (task: Task) => {
       setTasks((prev) => prev.map((t) => (t._id === task._id ? task : t)));
@@ -111,16 +368,30 @@ export function KanbanBoardView({ fixedProjectId }: KanbanBoardViewProps) {
       socket.off('task:moved', onUpdated);
       socket.off('task:deleted', onDeleted);
     };
-  }, []);
+  }, [activeWorkspace?._id]);
 
   const filteredTasks = useMemo(() => {
-    return tasks.filter((t) => {
+    const now = Date.now();
+    const inThreeDays = now + 3 * 24 * 60 * 60 * 1000;
+
+    const list = tasks.filter((t) => {
       const pId = typeof t.project === 'string' ? t.project : t.project?._id;
       if (projectFilter !== 'all' && pId !== projectFilter) return false;
       if (priorityFilter !== 'all' && t.priority !== priorityFilter) return false;
       if (assigneeFilter !== 'all') {
         if (assigneeFilter === 'unassigned' && t.assignee) return false;
         if (assigneeFilter !== 'unassigned' && t.assignee?._id !== assigneeFilter) return false;
+      }
+      if (dueFilter !== 'all') {
+        if (dueFilter === 'no_deadline' && t.deadline) return false;
+        if (dueFilter === 'overdue') {
+          if (!t.deadline || t.status === 'completed' || new Date(t.deadline).getTime() >= now) return false;
+        }
+        if (dueFilter === 'due_soon') {
+          if (!t.deadline || t.status === 'completed') return false;
+          const time = new Date(t.deadline).getTime();
+          if (time < now || time > inThreeDays) return false;
+        }
       }
       if (search.trim()) {
         const q = search.trim().toLowerCase();
@@ -133,29 +404,50 @@ export function KanbanBoardView({ fixedProjectId }: KanbanBoardViewProps) {
       }
       return true;
     });
-  }, [tasks, projectFilter, priorityFilter, assigneeFilter, search]);
 
-  const moveTask = async (taskId: string, targetStatus: TaskStatus) => {
+    return [...list].sort((a, b) => {
+      if (sortBy === 'priority') return PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
+      if (sortBy === 'deadline') {
+        if (!a.deadline && !b.deadline) return 0;
+        if (!a.deadline) return 1;
+        if (!b.deadline) return -1;
+        return new Date(a.deadline).getTime() - new Date(b.deadline).getTime();
+      }
+      if (sortBy === 'newest') {
+        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      }
+      return (a.order ?? 0) - (b.order ?? 0);
+    });
+  }, [tasks, projectFilter, priorityFilter, assigneeFilter, dueFilter, search, sortBy]);
+
+  const moveTaskToStatus = async (taskId: string, targetStatus: TaskStatus, orderedIds?: string[]) => {
     if (!canEdit) {
       toast('Read-only access', 'error', 'Viewers cannot move tasks.');
       return;
     }
     const existing = tasks.find((t) => t._id === taskId);
-    if (!existing || existing.status === targetStatus) return;
+    if (!existing) return;
 
     const prevSnapshot = tasks;
-    const nextOrder = filteredTasks.filter((t) => t.status === targetStatus).length;
+    const nextOrder = orderedIds
+      ? orderedIds.indexOf(taskId)
+      : tasks.filter((t) => t.status === targetStatus && t._id !== taskId).length;
 
-    setTasks((prev) =>
-      prev.map((t) =>
-        t._id === taskId ? { ...t, status: targetStatus, order: nextOrder } : t
-      )
-    );
+    setTasks((prev) => {
+      const updated = prev.map((t) => {
+        if (t._id === taskId) return { ...t, status: targetStatus, order: nextOrder };
+        if (orderedIds && orderedIds.includes(t._id)) {
+          return { ...t, status: targetStatus, order: orderedIds.indexOf(t._id) };
+        }
+        return t;
+      });
+      return updated;
+    });
 
     try {
       const data = await apiFetch<{ task: Task }>(`/api/tasks/${taskId}/move`, {
         method: 'PATCH',
-        body: JSON.stringify({ status: targetStatus, order: nextOrder }),
+        body: JSON.stringify({ status: targetStatus, order: nextOrder, orderedIds }),
       });
       setTasks((prev) => prev.map((t) => (t._id === taskId ? data.task : t)));
     } catch (err: any) {
@@ -163,6 +455,83 @@ export function KanbanBoardView({ fixedProjectId }: KanbanBoardViewProps) {
       toast('Could not move task', 'error', err.message);
     }
   };
+
+  const handleDragStart = (event: DragStartEvent) => {
+    setActiveTaskId(String(event.active.id));
+  };
+
+  const handleDragOver = (event: DragOverEvent) => {
+    const over = event.over;
+    if (!over) {
+      setOverColumn(null);
+      return;
+    }
+    const overData = over.data.current;
+    if (overData?.type === 'column') {
+      setOverColumn(overData.status as TaskStatus);
+    } else if (overData?.type === 'task') {
+      setOverColumn(overData.status as TaskStatus);
+    } else {
+      setOverColumn(null);
+    }
+  };
+
+  const handleDragEnd = (event: DragEndEvent) => {
+    setActiveTaskId(null);
+    setOverColumn(null);
+    const { active, over } = event;
+    if (!over || !canEdit) return;
+
+    const activeId = String(active.id);
+    const overId = String(over.id);
+    const activeTask = tasks.find((t) => t._id === activeId);
+    if (!activeTask) return;
+
+    const overData = over.data.current;
+    const targetStatus: TaskStatus =
+      overData?.type === 'column'
+        ? (overData.status as TaskStatus)
+        : (overData?.status as TaskStatus) || activeTask.status;
+
+    const colTasks = filteredTasks.filter((t) => t.status === targetStatus);
+
+    if (activeTask.status === targetStatus) {
+      const oldIndex = colTasks.findIndex((t) => t._id === activeId);
+      const newIndex = colTasks.findIndex((t) => t._id === overId);
+      if (oldIndex === -1 || newIndex === -1 || oldIndex === newIndex) return;
+      const reordered = arrayMove(colTasks, oldIndex, newIndex);
+      moveTaskToStatus(activeId, targetStatus, reordered.map((t) => t._id));
+    } else {
+      const withoutActive = colTasks.filter((t) => t._id !== activeId);
+      const insertIndex = overData?.type === 'task'
+        ? Math.max(0, withoutActive.findIndex((t) => t._id === overId))
+        : withoutActive.length;
+      const nextCol = [
+        ...withoutActive.slice(0, insertIndex),
+        activeTask,
+        ...withoutActive.slice(insertIndex),
+      ];
+      moveTaskToStatus(activeId, targetStatus, nextCol.map((t) => t._id));
+    }
+  };
+
+  const hasActiveFilters =
+    (!fixedProjectId && projectFilter !== 'all') ||
+    priorityFilter !== 'all' ||
+    assigneeFilter !== 'all' ||
+    dueFilter !== 'all' ||
+    search.trim() !== '';
+
+  const resetFilters = () => {
+    setSearch('');
+    if (!fixedProjectId) setProjectFilter('all');
+    setPriorityFilter('all');
+    setAssigneeFilter('all');
+    setDueFilter('all');
+    setSortBy('manual');
+  };
+
+  const activeTask = activeTaskId ? tasks.find((t) => t._id === activeTaskId) || null : null;
 
   if (loading) {
     return (
@@ -176,21 +545,22 @@ export function KanbanBoardView({ fixedProjectId }: KanbanBoardViewProps) {
 
   return (
     <div className="space-y-4">
-      {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-2xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-obsidian-900">
-        <div className="flex flex-wrap items-center gap-2.5 flex-1">
-          <div className="relative min-w-[200px] flex-1 max-w-xs">
+        <div className="flex flex-wrap items-center gap-2 flex-1">
+          <div className="relative min-w-[180px] flex-1 max-w-xs">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Filter tasks..."
+              aria-label="Filter tasks"
               className="w-full pl-9 pr-3 py-2 text-xs rounded-xl bg-slate-100 dark:bg-white/[0.05] outline-none focus:ring-2 focus:ring-indigo-500/40"
             />
           </div>
 
           {!fixedProjectId && (
             <select
+              aria-label="Filter by project"
               value={projectFilter}
               onChange={(e) => setProjectFilter(e.target.value)}
               className="px-3 py-2 text-xs rounded-xl bg-slate-100 dark:bg-obsidian-850 border border-transparent focus:border-indigo-500 outline-none"
@@ -205,6 +575,7 @@ export function KanbanBoardView({ fixedProjectId }: KanbanBoardViewProps) {
           )}
 
           <select
+            aria-label="Filter by priority"
             value={priorityFilter}
             onChange={(e) => setPriorityFilter(e.target.value)}
             className="px-3 py-2 text-xs rounded-xl bg-slate-100 dark:bg-obsidian-850 border border-transparent focus:border-indigo-500 outline-none"
@@ -217,6 +588,7 @@ export function KanbanBoardView({ fixedProjectId }: KanbanBoardViewProps) {
           </select>
 
           <select
+            aria-label="Filter by assignee"
             value={assigneeFilter}
             onChange={(e) => setAssigneeFilter(e.target.value)}
             className="px-3 py-2 text-xs rounded-xl bg-slate-100 dark:bg-obsidian-850 border border-transparent focus:border-indigo-500 outline-none"
@@ -229,6 +601,39 @@ export function KanbanBoardView({ fixedProjectId }: KanbanBoardViewProps) {
               </option>
             ))}
           </select>
+
+          <select
+            aria-label="Filter by deadline"
+            value={dueFilter}
+            onChange={(e) => setDueFilter(e.target.value as any)}
+            className="px-3 py-2 text-xs rounded-xl bg-slate-100 dark:bg-obsidian-850 border border-transparent focus:border-indigo-500 outline-none"
+          >
+            <option value="all">Any Deadline</option>
+            <option value="overdue">Overdue</option>
+            <option value="due_soon">Due within 3d</option>
+            <option value="no_deadline">No Deadline</option>
+          </select>
+
+          <select
+            aria-label="Sort tasks"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as any)}
+            className="px-3 py-2 text-xs rounded-xl bg-slate-100 dark:bg-obsidian-850 border border-transparent focus:border-indigo-500 outline-none"
+          >
+            <option value="manual">Sort: Board Order</option>
+            <option value="priority">Sort: Priority</option>
+            <option value="deadline">Sort: Deadline</option>
+            <option value="newest">Sort: Newest</option>
+          </select>
+
+          {hasActiveFilters && (
+            <button
+              onClick={resetFilters}
+              className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-500/10 rounded-xl"
+            >
+              <RotateCcw className="w-3.5 h-3.5" /> Reset
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -269,181 +674,55 @@ export function KanbanBoardView({ fixedProjectId }: KanbanBoardViewProps) {
         </div>
       </div>
 
-      {/* Kanban Columns */}
-      {viewMode === 'kanban' ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 items-start">
-          {COLUMNS.map((col) => {
-            const colTasks = filteredTasks.filter((t) => t.status === col.key);
-            const isOver = dragOverCol === col.key;
-
-            return (
-              <div
-                key={col.key}
-                data-status={col.key}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setDragOverCol(col.key);
-                }}
-                onDragLeave={() => setDragOverCol(null)}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setDragOverCol(null);
-                  const id = e.dataTransfer.getData('text/plain') || draggedTaskId;
-                  if (id) moveTask(id, col.key);
-                  setDraggedTaskId(null);
-                }}
-                className={`rounded-2xl border border-t-4 ${col.accent} transition-colors min-h-[460px] flex flex-col ${
-                  isOver
-                    ? 'border-indigo-500 bg-indigo-50/50 dark:bg-indigo-500/10'
-                    : 'border-slate-200 dark:border-white/[0.08] bg-slate-100/60 dark:bg-obsidian-900/60'
-                }`}
-              >
-                <div className="flex items-center justify-between px-4 py-3.5 border-b border-slate-200/70 dark:border-white/[0.06]">
-                  <div className="flex items-center gap-2">
-                    <span className={`w-2 h-2 rounded-full ${col.dot}`} />
-                    <h3 className="text-sm font-display font-bold text-slate-900 dark:text-white">
-                      {col.label}
-                    </h3>
-                    <span className="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-white dark:bg-white/[0.07] text-slate-600 dark:text-slate-300">
-                      {colTasks.length}
-                    </span>
-                  </div>
-                  {canEdit && projects.length > 0 && (
-                    <button
-                      onClick={() => {
-                        setCreateStatus(col.key);
-                        setCreateOpen(true);
-                      }}
-                      className="p-1 rounded-lg text-slate-400 hover:text-indigo-500 hover:bg-white dark:hover:bg-white/10 transition-colors"
-                      title={`Add task to ${col.label}`}
-                    >
-                      <Plus className="w-4 h-4" />
-                    </button>
-                  )}
-                </div>
-
-                <div className="p-3 space-y-2.5 flex-1">
-                  {colTasks.length === 0 ? (
-                    <div className="py-12 text-center text-xs text-slate-400">
-                      Drop tasks here
-                    </div>
-                  ) : (
-                    colTasks.map((task) => {
-                      const doneSubs = task.subtasks?.filter((s) => s.completed).length || 0;
-                      const totalSubs = task.subtasks?.length || 0;
-                      const isOverdue =
-                        task.deadline &&
-                        task.status !== 'completed' &&
-                        new Date(task.deadline) < new Date();
-
-                      return (
-                        <motion.div
-                          key={task._id}
-                          layout
-                          draggable={canEdit}
-                          onDragStart={(e: any) => {
-                            setDraggedTaskId(task._id);
-                            e.dataTransfer?.setData('text/plain', task._id);
-                          }}
-                          className="group rounded-xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-obsidian-850 p-3.5 shadow-sm hover:shadow-md hover:border-indigo-400/50 transition-all cursor-grab active:cursor-grabbing"
-                        >
-                          <div className="flex items-center justify-between gap-2 mb-2">
-                            <div className="flex items-center gap-1.5">
-                              <GripVertical className="w-3.5 h-3.5 text-slate-300 dark:text-slate-600 opacity-0 group-hover:opacity-100 transition-opacity" />
-                              <span className="font-mono text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
-                                {task.taskKey}
-                              </span>
-                            </div>
-                            <PriorityBadge priority={task.priority} />
-                          </div>
-
-                          <Link
-                            to={`/tasks/${task._id}`}
-                            className="block text-sm font-semibold text-slate-900 dark:text-slate-100 hover:text-indigo-600 dark:hover:text-indigo-400 line-clamp-2 transition-colors"
-                          >
-                            {task.title}
-                          </Link>
-
-                          {task.tags.length > 0 && (
-                            <div className="flex flex-wrap gap-1 mt-2.5">
-                              {task.tags.slice(0, 3).map((tag) => (
-                                <span
-                                  key={tag}
-                                  className="px-2 py-0.5 text-[10px] font-medium rounded-md bg-slate-100 dark:bg-white/[0.06] text-slate-600 dark:text-slate-300"
-                                >
-                                  #{tag}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-
-                          <div className="flex items-center justify-between mt-3 pt-2.5 border-t border-slate-100 dark:border-white/[0.06]">
-                            <div className="flex items-center gap-2.5 text-[11px] text-slate-400">
-                              {task.deadline && (
-                                <span
-                                  className={`inline-flex items-center gap-1 ${
-                                    isOverdue ? 'text-rose-500 font-semibold' : ''
-                                  }`}
-                                >
-                                  <Calendar className="w-3 h-3" />
-                                  {new Date(task.deadline).toLocaleDateString('en-US', {
-                                    month: 'short',
-                                    day: 'numeric',
-                                  })}
-                                </span>
-                              )}
-                              {totalSubs > 0 && (
-                                <span className="inline-flex items-center gap-1">
-                                  <CheckSquare className="w-3 h-3" />
-                                  {doneSubs}/{totalSubs}
-                                </span>
-                              )}
-                              {task.attachments?.length > 0 && (
-                                <span className="inline-flex items-center gap-1">
-                                  <Paperclip className="w-3 h-3" />
-                                  {task.attachments.length}
-                                </span>
-                              )}
-                            </div>
-
-                            <div className="flex items-center gap-1.5">
-                              {canEdit && (
-                                <select
-                                  aria-label={`Move ${task.taskKey}`}
-                                  value={task.status}
-                                  onChange={(e) => moveTask(task._id, e.target.value as TaskStatus)}
-                                  className="text-[10px] bg-slate-100 dark:bg-white/[0.06] rounded-md px-1.5 py-0.5 outline-none text-slate-600 dark:text-slate-300"
-                                >
-                                  {COLUMNS.map((c) => (
-                                    <option key={c.key} value={c.key}>
-                                      {c.label}
-                                    </option>
-                                  ))}
-                                </select>
-                              )}
-                              {task.assignee && (
-                                <Avatar
-                                  name={task.assignee.name}
-                                  color={task.assignee.avatarColor}
-                                  size="xs"
-                                />
-                              )}
-                            </div>
-                          </div>
-                        </motion.div>
-                      );
-                    })
-                  )}
-                </div>
-              </div>
-            );
-          })}
+      {hasActiveFilters && filteredTasks.length === 0 && (
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs font-medium text-amber-700 dark:text-amber-300">
+          <span>No tasks match your active filters.</span>
+          <button onClick={resetFilters} className="font-bold underline">Clear all filters</button>
         </div>
+      )}
+
+      {viewMode === 'kanban' ? (
+        <DndContext
+          sensors={sensors}
+          collisionDetection={closestCorners}
+          onDragStart={handleDragStart}
+          onDragOver={handleDragOver}
+          onDragEnd={handleDragEnd}
+          onDragCancel={() => { setActiveTaskId(null); setOverColumn(null); }}
+        >
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 items-start">
+            {COLUMNS.map((col) => {
+              const colTasks = filteredTasks.filter((t) => t.status === col.key);
+              return (
+                <DroppableColumn
+                  key={col.key}
+                  col={col}
+                  tasks={colTasks}
+                  canEdit={canEdit}
+                  projectsAvailable={projects.length > 0}
+                  onAddTask={() => {
+                    setCreateStatus(col.key);
+                    setCreateOpen(true);
+                  }}
+                  onMoveStatus={(id, status) => moveTaskToStatus(id, status)}
+                  isOverColumn={overColumn === col.key}
+                />
+              );
+            })}
+          </div>
+          <DragOverlay>
+            {activeTask ? (
+              <div className="w-[300px]">
+                <TaskCardContent task={activeTask} canEdit={false} isDraggingOverlay />
+              </div>
+            ) : null}
+          </DragOverlay>
+        </DndContext>
       ) : filteredTasks.length === 0 ? (
         <EmptyState
           icon={MessageSquare}
-          title="No matching tasks"
-          description="Try clearing your filters or create a new task to get started."
+          title="No tasks match your filters"
+          description="Try clearing filters or create a new task to populate this board."
         />
       ) : (
         <div className="rounded-2xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-obsidian-900 overflow-x-auto">
@@ -451,64 +730,46 @@ export function KanbanBoardView({ fixedProjectId }: KanbanBoardViewProps) {
             <thead>
               <tr className="border-b border-slate-200 dark:border-white/[0.08] text-xs uppercase text-slate-400">
                 <th className="py-3.5 px-4">Key</th>
-                <th className="py-3.5 px-4">Task</th>
+                <th className="py-3.5 px-4">Title</th>
                 <th className="py-3.5 px-4">Status</th>
                 <th className="py-3.5 px-4">Priority</th>
                 <th className="py-3.5 px-4">Assignee</th>
                 <th className="py-3.5 px-4">Deadline</th>
-                <th className="py-3.5 px-4 text-right">Open</th>
+                <th className="py-3.5 px-4 text-right">Details</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-white/[0.06]">
-              {filteredTasks.map((task) => (
-                <tr key={task._id} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]">
-                  <td className="py-3 px-4 font-mono text-xs font-semibold text-indigo-600 dark:text-indigo-400">
-                    {task.taskKey}
+              {filteredTasks.map((t) => (
+                <tr key={t._id} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]">
+                  <td className="py-3 px-4 font-mono text-xs font-semibold text-indigo-500">
+                    {t.taskKey}
                   </td>
-                  <td className="py-3 px-4 font-medium text-slate-900 dark:text-white max-w-md truncate">
-                    <Link to={`/tasks/${task._id}`} className="hover:underline">
-                      {task.title}
-                    </Link>
+                  <td className="py-3 px-4 font-medium max-w-xs truncate">{t.title}</td>
+                  <td className="py-3 px-4">
+                    <StatusBadge status={t.status} />
                   </td>
                   <td className="py-3 px-4">
-                    {canEdit ? (
-                      <select
-                        value={task.status}
-                        onChange={(e) => moveTask(task._id, e.target.value as TaskStatus)}
-                        className="text-xs rounded-lg px-2 py-1 bg-slate-100 dark:bg-obsidian-850 outline-none"
-                      >
-                        {COLUMNS.map((c) => (
-                          <option key={c.key} value={c.key}>
-                            {c.label}
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <StatusBadge status={task.status} />
-                    )}
+                    <PriorityBadge priority={t.priority} />
                   </td>
                   <td className="py-3 px-4">
-                    <PriorityBadge priority={task.priority} />
-                  </td>
-                  <td className="py-3 px-4">
-                    {task.assignee ? (
+                    {t.assignee ? (
                       <div className="flex items-center gap-2">
-                        <Avatar name={task.assignee.name} color={task.assignee.avatarColor} size="xs" />
-                        <span className="text-xs">{task.assignee.name}</span>
+                        <Avatar name={t.assignee.name} color={t.assignee.avatarColor} size="xs" />
+                        <span className="text-xs">{t.assignee.name}</span>
                       </div>
                     ) : (
                       <span className="text-xs text-slate-400">Unassigned</span>
                     )}
                   </td>
                   <td className="py-3 px-4 text-xs text-slate-500">
-                    {task.deadline ? new Date(task.deadline).toLocaleDateString() : '—'}
+                    {t.deadline ? toLocalDateKey(t.deadline) : '—'}
                   </td>
                   <td className="py-3 px-4 text-right">
                     <Link
-                      to={`/tasks/${task._id}`}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
+                      to={`/tasks/${t._id}`}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-500 hover:underline"
                     >
-                      Details <ArrowRight className="w-3 h-3" />
+                      Open <ArrowRight className="w-3 h-3" />
                     </Link>
                   </td>
                 </tr>
@@ -523,7 +784,9 @@ export function KanbanBoardView({ fixedProjectId }: KanbanBoardViewProps) {
         onClose={() => setCreateOpen(false)}
         defaultProjectId={fixedProjectId}
         defaultStatus={createStatus}
-        onCreated={(t) => setTasks((prev) => (prev.some((x) => x._id === t._id) ? prev : [t, ...prev]))}
+        onCreated={(task) =>
+          setTasks((prev) => (prev.some((t) => t._id === task._id) ? prev : [...prev, task]))
+        }
       />
     </div>
   );

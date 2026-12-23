@@ -4,9 +4,10 @@ import { Plus, Layers, Edit3, Trash2, Users, FolderKanban, CheckCircle2 } from '
 import { apiFetch } from '../lib/api';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { useToast } from '../context/ToastContext';
-import { RoleBadge } from '../components/ui/Badge';
+import { RoleBadge, ProjectStatusBadge } from '../components/ui/Badge';
 import { Avatar } from '../components/ui/Avatar';
 import { EmptyState } from '../components/ui/EmptyState';
+import { Skeleton } from '../components/ui/Skeleton';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { CreateWorkspaceModal } from '../components/modals/CreateWorkspaceModal';
 import type { Workspace } from '../types';
@@ -17,6 +18,7 @@ export function WorkspacesPage() {
     workspaces,
     activeWorkspace,
     projects,
+    loadingWorkspaces,
     setActiveWorkspaceId,
     refreshWorkspaces,
   } = useWorkspace();
@@ -45,6 +47,17 @@ export function WorkspacesPage() {
       setDeleting(false);
     }
   };
+
+  if (loadingWorkspaces && workspaces.length === 0) {
+    return (
+      <div className="space-y-6">
+        <Skeleton className="h-14" />
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {[0, 1, 2].map((i) => <Skeleton key={i} className="h-44" />)}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -112,6 +125,7 @@ export function WorkspacesPage() {
                           setModalOpen(true);
                         }}
                         className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-500 hover:bg-slate-100 dark:hover:bg-white/5"
+                        aria-label={`Edit ${ws.name}`}
                         title="Edit workspace"
                       >
                         <Edit3 className="w-4 h-4" />
@@ -121,6 +135,7 @@ export function WorkspacesPage() {
                       <button
                         onClick={() => setDeleteTarget(ws)}
                         className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10"
+                        aria-label={`Delete ${ws.name}`}
                         title="Delete workspace"
                       >
                         <Trash2 className="w-4 h-4" />
@@ -162,10 +177,9 @@ export function WorkspacesPage() {
         </div>
       )}
 
-      {/* Selected Workspace Detail Section */}
       {focused && (
-        <div className="rounded-2xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-obsidian-900 p-6">
-          <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
+        <div className="rounded-2xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-obsidian-900 p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
               <h2 className="font-display font-bold text-lg">{focused.name} — Summary</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -188,20 +202,52 @@ export function WorkspacesPage() {
             </div>
           </div>
 
-          <div className="flex flex-wrap gap-3">
-            {focused.members.map((m) => (
-              <div
-                key={m.user._id}
-                className="flex items-center gap-2.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-white/[0.02]"
-              >
-                <Avatar name={m.user.name} color={m.user.avatarColor} size="sm" />
-                <div>
-                  <p className="text-xs font-semibold">{m.user.name}</p>
-                  <p className="text-[10px] text-slate-400 capitalize">{m.role}</p>
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-2">Members</p>
+            <div className="flex flex-wrap gap-3">
+              {focused.members.map((m) => (
+                <div
+                  key={m.user._id}
+                  className="flex items-center gap-2.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-white/[0.02]"
+                >
+                  <Avatar name={m.user.name} color={m.user.avatarColor} size="sm" />
+                  <div>
+                    <p className="text-xs font-semibold">{m.user.name}</p>
+                    <p className="text-[10px] text-slate-400 capitalize">{m.role}</p>
+                  </div>
                 </div>
-              </div>
-            ))}
+              ))}
+            </div>
           </div>
+
+          {focused._id === activeWorkspace?._id && projects.length > 0 && (
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-2">Linked Projects</p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {projects.map((p) => (
+                  <Link
+                    key={p._id}
+                    to={`/projects/${p._id}`}
+                    className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 dark:border-white/[0.08] hover:border-indigo-500/40 transition-colors"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className="w-7 h-7 rounded-lg text-white font-mono text-[11px] font-bold flex items-center justify-center shrink-0"
+                        style={{ backgroundColor: p.color }}
+                      >
+                        {p.key}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold truncate">{p.name}</p>
+                        <p className="text-[10px] text-slate-400">{p.progress ?? 0}% complete</p>
+                      </div>
+                    </div>
+                    <ProjectStatusBadge status={p.status} />
+                  </Link>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

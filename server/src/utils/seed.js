@@ -6,39 +6,50 @@ import { Comment } from '../models/Comment.js';
 import { Activity } from '../models/Activity.js';
 import { Notification } from '../models/Notification.js';
 
-export async function seedDemoData() {
-  const existing = await User.findOne({ email: 'alex@strata.dev' });
-  if (existing) return existing;
-
-  const [alex, maya, liam, elena] = await Promise.all([
-    User.create({
-      name: 'Alex Rivera',
-      email: 'alex@strata.dev',
+async function ensureTeammate({ name, email, jobTitle, bio, avatarColor }) {
+  let user = await User.findOne({ email });
+  if (!user) {
+    user = await User.create({
+      name,
+      email,
       password: 'Password123!',
-      jobTitle: 'VP of Product',
-      bio: 'Shipping thoughtful software with high-trust engineering teams.',
-      avatarColor: '#4F46E5',
-    }),
-    User.create({
+      jobTitle,
+      bio,
+      avatarColor,
+    });
+  }
+  return user;
+}
+
+/**
+ * Provisions a ready-to-use "Strata Product Studio" sample workspace
+ * (3 projects, 13 tasks, subtasks, comments, activity log, notifications)
+ * for any user who does not yet belong to a workspace.
+ */
+export async function provisionSampleWorkspaceForUser(ownerUser) {
+  if (!ownerUser?._id) return null;
+
+  const existingWs = await Workspace.findOne({ 'members.user': ownerUser._id });
+  if (existingWs) return existingWs;
+
+  const [maya, liam, elena] = await Promise.all([
+    ensureTeammate({
       name: 'Maya Chen',
       email: 'maya@strata.dev',
-      password: 'Password123!',
       jobTitle: 'Staff Frontend Architect',
       bio: 'Design systems, motion choreography, and accessible React architecture.',
       avatarColor: '#0EA5E9',
     }),
-    User.create({
+    ensureTeammate({
       name: 'Liam Patel',
       email: 'liam@strata.dev',
-      password: 'Password123!',
       jobTitle: 'Principal Backend Engineer',
       bio: 'Distributed systems, real-time sockets, and API reliability.',
       avatarColor: '#10B981',
     }),
-    User.create({
+    ensureTeammate({
       name: 'Elena Rostova',
       email: 'elena@strata.dev',
-      password: 'Password123!',
       jobTitle: 'Lead Product Designer',
       bio: 'Craft-obsessed designer turning complex workflows into calm UI.',
       avatarColor: '#EC4899',
@@ -47,12 +58,12 @@ export async function seedDemoData() {
 
   const workspace = await Workspace.create({
     name: 'Strata Product Studio',
-    slug: 'strata-product-studio',
+    slug: `strata-product-studio-${String(ownerUser._id).slice(-6)}-${Date.now().toString(36)}`,
     description: 'Core product engineering, design systems, and launch operations.',
     color: '#4F46E5',
-    owner: alex._id,
+    owner: ownerUser._id,
     members: [
-      { user: alex._id, role: 'owner' },
+      { user: ownerUser._id, role: 'owner' },
       { user: maya._id, role: 'admin' },
       { user: liam._id, role: 'member' },
       { user: elena._id, role: 'member' },
@@ -71,8 +82,8 @@ export async function seedDemoData() {
       status: 'active',
       color: '#4F46E5',
       deadline: day(18),
-      owner: alex._id,
-      members: [alex._id, maya._id, liam._id, elena._id],
+      owner: ownerUser._id,
+      members: [ownerUser._id, maya._id, liam._id, elena._id],
       taskCounter: 6,
     }),
     Project.create({
@@ -84,7 +95,7 @@ export async function seedDemoData() {
       color: '#0EA5E9',
       deadline: day(28),
       owner: maya._id,
-      members: [alex._id, maya._id, liam._id],
+      members: [ownerUser._id, maya._id, liam._id],
       taskCounter: 4,
     }),
     Project.create({
@@ -96,7 +107,7 @@ export async function seedDemoData() {
       color: '#10B981',
       deadline: day(40),
       owner: elena._id,
-      members: [alex._id, maya._id, elena._id],
+      members: [ownerUser._id, maya._id, elena._id],
       taskCounter: 3,
     }),
   ]);
@@ -112,7 +123,7 @@ export async function seedDemoData() {
       priority: 'urgent',
       order: 0,
       assignee: liam._id,
-      createdBy: alex._id,
+      createdBy: ownerUser._id,
       tags: ['security', 'backend'],
       deadline: day(-2),
       completedAt: day(-1),
@@ -131,11 +142,11 @@ export async function seedDemoData() {
       priority: 'high',
       order: 0,
       assignee: maya._id,
-      createdBy: alex._id,
+      createdBy: ownerUser._id,
       tags: ['frontend', 'realtime'],
       deadline: day(1),
       subtasks: [
-        { title: 'Wire HTML5 drag handlers & drop zones', completed: true },
+        { title: 'Wire drag handlers & drop zones', completed: true },
         { title: 'Emit task:moved socket events', completed: true },
         { title: 'Add keyboard fallback controls', completed: false },
       ],
@@ -168,7 +179,7 @@ export async function seedDemoData() {
       priority: 'medium',
       order: 0,
       assignee: liam._id,
-      createdBy: alex._id,
+      createdBy: ownerUser._id,
       tags: ['storage', 'api'],
       deadline: day(5),
       subtasks: [
@@ -200,7 +211,7 @@ export async function seedDemoData() {
       priority: 'medium',
       order: 1,
       assignee: liam._id,
-      createdBy: alex._id,
+      createdBy: ownerUser._id,
       tags: ['performance'],
       deadline: day(-4),
       completedAt: day(-3),
@@ -228,7 +239,7 @@ export async function seedDemoData() {
       status: 'todo',
       priority: 'high',
       order: 2,
-      assignee: alex._id,
+      assignee: ownerUser._id,
       createdBy: maya._id,
       tags: ['sync', 'mobile'],
       deadline: day(7),
@@ -243,7 +254,7 @@ export async function seedDemoData() {
       priority: 'medium',
       order: 1,
       assignee: elena._id,
-      createdBy: alex._id,
+      createdBy: ownerUser._id,
       tags: ['security', 'design'],
       deadline: day(4),
     },
@@ -257,7 +268,7 @@ export async function seedDemoData() {
       priority: 'low',
       order: 2,
       assignee: maya._id,
-      createdBy: alex._id,
+      createdBy: ownerUser._id,
       tags: ['devops'],
       deadline: day(-1),
       completedAt: day(-1),
@@ -323,7 +334,7 @@ export async function seedDemoData() {
     {
       task: tasks[2]._id,
       workspace: workspace._id,
-      author: alex._id,
+      author: ownerUser._id,
       content: 'Love the dark mode tooltip contrast on the velocity chart. Let us ship this in v2.0.',
     },
   ]);
@@ -372,7 +383,7 @@ export async function seedDemoData() {
 
   await Notification.create([
     {
-      recipient: alex._id,
+      recipient: ownerUser._id,
       workspace: workspace._id,
       actor: elena._id,
       type: 'task_status',
@@ -381,7 +392,7 @@ export async function seedDemoData() {
       link: `/tasks/${tasks[2]._id}`,
     },
     {
-      recipient: alex._id,
+      recipient: ownerUser._id,
       workspace: workspace._id,
       actor: maya._id,
       type: 'comment',
@@ -391,5 +402,5 @@ export async function seedDemoData() {
     },
   ]);
 
-  return alex;
+  return workspace;
 }

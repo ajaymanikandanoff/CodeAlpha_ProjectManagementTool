@@ -1,5 +1,6 @@
 import { Activity } from '../models/Activity.js';
 import { Notification } from '../models/Notification.js';
+import { User } from '../models/User.js';
 
 let ioInstance = null;
 
@@ -16,6 +17,13 @@ export function emitWorkspaceEvent(workspaceId, event, payload) {
   ioInstance.to(`workspace:${String(workspaceId)}`).emit(event, payload);
 }
 
+const PREF_BY_TYPE = {
+  task_assigned: 'taskAssigned',
+  comment: 'comments',
+  deadline_reminder: 'deadlines',
+  task_status: 'statusChanges',
+};
+
 export async function createNotification({
   recipient,
   workspace = null,
@@ -28,6 +36,14 @@ export async function createNotification({
 }) {
   if (!recipient) return null;
   if (actor && String(recipient) === String(actor)) return null;
+
+  const prefKey = PREF_BY_TYPE[type];
+  if (prefKey) {
+    const recipientUser = await User.findById(recipient).select('notificationPrefs').lean();
+    if (recipientUser?.notificationPrefs?.[prefKey] === false) {
+      return null;
+    }
+  }
 
   if (dedupeKey) {
     const exists = await Notification.findOne({ recipient, dedupeKey });
@@ -51,7 +67,9 @@ export async function createNotification({
   );
 
   if (ioInstance) {
+    const unreadCount = await Notification.countDocuments({ recipient, read: false });
     ioInstance.to(`user:${String(recipient)}`).emit('notification:new', populated);
+    ioInstance.to(`user:${String(recipient)}`).emit('notification:count', unreadCount);
   }
   return populated;
 }

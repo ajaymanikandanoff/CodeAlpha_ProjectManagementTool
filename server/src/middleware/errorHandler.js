@@ -1,4 +1,5 @@
 import { validationResult } from 'express-validator';
+import { env } from '../config/env.js';
 
 export function asyncHandler(fn) {
   return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -26,11 +27,15 @@ export function errorHandler(err, _req, res, _next) {
   if (err.name === 'CastError') {
     return res.status(400).json({ message: 'Invalid resource ID' });
   }
-  if (err.message?.includes('Unsupported file type') || err.code === 'LIMIT_FILE_SIZE') {
-    return res.status(400).json({ message: err.message || 'File too large (max 10 MB)' });
+  if (err.code === 'LIMIT_FILE_SIZE') {
+    return res.status(400).json({ message: 'File too large (max 10 MB)' });
+  }
+  if (err.message?.includes('Unsupported file type')) {
+    return res.status(400).json({ message: err.message });
   }
   const status = err.status || 500;
-  res.status(status).json({
-    message: err.message || 'Internal server error',
-  });
+  const message = status >= 500 && env.nodeEnv === 'production'
+    ? 'Internal server error'
+    : err.message || 'Internal server error';
+  res.status(status).json({ message });
 }

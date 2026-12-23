@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Activity as ActivityIcon } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import { getSocket } from '../lib/socket';
+import { connectSocket, getSocket } from '../lib/socket';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { Avatar } from '../components/ui/Avatar';
 import { EmptyState } from '../components/ui/EmptyState';
@@ -9,10 +9,11 @@ import { Skeleton } from '../components/ui/Skeleton';
 import type { ActivityItem } from '../types';
 
 export function ActivityPage() {
-  const { activeWorkspace } = useWorkspace();
+  const { activeWorkspace, projects } = useWorkspace();
   const [activities, setActivities] = useState<ActivityItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [typeFilter, setTypeFilter] = useState('all');
+  const [projectFilter, setProjectFilter] = useState('all');
 
   const loadActivities = useCallback(async () => {
     if (!activeWorkspace) {
@@ -22,7 +23,10 @@ export function ActivityPage() {
     }
     setLoading(true);
     try {
-      const qs = typeFilter !== 'all' ? `?targetType=${typeFilter}` : '';
+      const params = new URLSearchParams();
+      if (typeFilter !== 'all') params.set('targetType', typeFilter);
+      if (projectFilter !== 'all') params.set('projectId', projectFilter);
+      const qs = params.toString() ? `?${params.toString()}` : '';
       const data = await apiFetch<{ activities: ActivityItem[] }>(
         `/api/workspaces/${activeWorkspace._id}/activities${qs}`
       );
@@ -32,23 +36,26 @@ export function ActivityPage() {
     } finally {
       setLoading(false);
     }
-  }, [activeWorkspace, typeFilter]);
+  }, [activeWorkspace, typeFilter, projectFilter]);
 
   useEffect(() => {
     loadActivities();
   }, [loadActivities]);
 
   useEffect(() => {
-    const socket = getSocket();
-    if (!socket) return;
+    const socket = getSocket() || connectSocket();
+    if (!socket || !activeWorkspace) return;
     const onNew = (item: ActivityItem) => {
+      if (String(item.workspace) !== activeWorkspace._id) return;
+      if (typeFilter !== 'all' && item.targetType !== typeFilter) return;
+      if (projectFilter !== 'all' && String(item.project?._id || item.project) !== projectFilter) return;
       setActivities((prev) => [item, ...prev.slice(0, 59)]);
     };
     socket.on('activity:new', onNew);
     return () => {
       socket.off('activity:new', onNew);
     };
-  }, []);
+  }, [activeWorkspace, typeFilter, projectFilter]);
 
   return (
     <div className="space-y-6 max-w-4xl">
@@ -59,18 +66,34 @@ export function ActivityPage() {
             Live workspace audit stream across projects, tasks, comments, and members.
           </p>
         </div>
-        <select
-          value={typeFilter}
-          onChange={(e) => setTypeFilter(e.target.value)}
-          className="px-3.5 py-2 text-xs rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-obsidian-900 outline-none"
-        >
-          <option value="all">All Events</option>
-          <option value="task">Tasks</option>
-          <option value="project">Projects</option>
-          <option value="comment">Comments</option>
-          <option value="member">Members</option>
-          <option value="attachment">Attachments</option>
-        </select>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Filter activity by project"
+            value={projectFilter}
+            onChange={(e) => setProjectFilter(e.target.value)}
+            className="px-3.5 py-2 text-xs rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-obsidian-900 outline-none"
+          >
+            <option value="all">All Projects</option>
+            {projects.map((p) => (
+              <option key={p._id} value={p._id}>
+                {p.key} — {p.name}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="Filter activity by event type"
+            value={typeFilter}
+            onChange={(e) => setTypeFilter(e.target.value)}
+            className="px-3.5 py-2 text-xs rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-obsidian-900 outline-none"
+          >
+            <option value="all">All Events</option>
+            <option value="task">Tasks</option>
+            <option value="project">Projects</option>
+            <option value="comment">Comments</option>
+            <option value="member">Members</option>
+            <option value="attachment">Attachments</option>
+          </select>
+        </div>
       </div>
 
       {loading ? (

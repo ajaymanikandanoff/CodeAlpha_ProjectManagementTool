@@ -1,13 +1,12 @@
 import React, { useState } from 'react';
-import { Sun, Moon, Save, Shield } from 'lucide-react';
+import { Sun, Moon, Save, Shield, Bell } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { ACCENT_COLORS } from '../lib/constants';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { useToast } from '../context/ToastContext';
 import { Avatar } from '../components/ui/Avatar';
 import type { User } from '../types';
-
-const AVATAR_COLORS = ['#4F46E5', '#0EA5E9', '#10B981', '#F59E0B', '#EC4899', '#8B5CF6'];
 
 export function SettingsPage() {
   const { user, updateUserLocal } = useAuth();
@@ -18,6 +17,12 @@ export function SettingsPage() {
   const [jobTitle, setJobTitle] = useState(user?.jobTitle || '');
   const [bio, setBio] = useState(user?.bio || '');
   const [avatarColor, setAvatarColor] = useState(user?.avatarColor || '#4F46E5');
+  const [prefs, setPrefs] = useState({
+    taskAssigned: user?.notificationPrefs?.taskAssigned ?? true,
+    comments: user?.notificationPrefs?.comments ?? true,
+    deadlines: user?.notificationPrefs?.deadlines ?? true,
+    statusChanges: user?.notificationPrefs?.statusChanges ?? true,
+  });
   const [savingProfile, setSavingProfile] = useState(false);
 
   const [currentPassword, setCurrentPassword] = useState('');
@@ -30,10 +35,10 @@ export function SettingsPage() {
     try {
       const data = await apiFetch<{ user: User }>('/api/auth/profile', {
         method: 'PATCH',
-        body: JSON.stringify({ name, jobTitle, bio, avatarColor }),
+        body: JSON.stringify({ name, jobTitle, bio, avatarColor, notificationPrefs: prefs }),
       });
       updateUserLocal(data.user);
-      toast('Profile saved', 'success');
+      toast('Profile & preferences saved', 'success');
     } catch (err: any) {
       toast('Update failed', 'error', err.message);
     } finally {
@@ -59,16 +64,31 @@ export function SettingsPage() {
     }
   };
 
+  const togglePref = async (key: keyof typeof prefs) => {
+    const next = { ...prefs, [key]: !prefs[key] };
+    setPrefs(next);
+    try {
+      const data = await apiFetch<{ user: User }>('/api/auth/profile', {
+        method: 'PATCH',
+        body: JSON.stringify({ notificationPrefs: next }),
+      });
+      updateUserLocal(data.user);
+      toast('Notification preference updated', 'success');
+    } catch (err: any) {
+      setPrefs(prefs);
+      toast('Failed to save preference', 'error', err.message);
+    }
+  };
+
   return (
     <div className="space-y-6 max-w-3xl">
       <div>
         <h1 className="font-display font-bold text-2xl">Account & Workspace Settings</h1>
         <p className="text-sm text-slate-500 dark:text-slate-400">
-          Customize your profile identity, appearance theme, and security credentials.
+          Customize your profile identity, notification rules, appearance theme, and security credentials.
         </p>
       </div>
 
-      {/* Profile Card */}
       <form
         onSubmit={handleSaveProfile}
         className="rounded-2xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-obsidian-900 p-6 space-y-5"
@@ -83,8 +103,9 @@ export function SettingsPage() {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
-            <label className="block text-xs font-semibold mb-1.5">Full Name</label>
+            <label htmlFor="settings-name" className="block text-xs font-semibold mb-1.5">Full Name</label>
             <input
+              id="settings-name"
               required
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -92,8 +113,9 @@ export function SettingsPage() {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold mb-1.5">Job Title</label>
+            <label htmlFor="settings-title" className="block text-xs font-semibold mb-1.5">Job Title</label>
             <input
+              id="settings-title"
               value={jobTitle}
               onChange={(e) => setJobTitle(e.target.value)}
               className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.04] outline-none focus:border-indigo-500"
@@ -102,8 +124,9 @@ export function SettingsPage() {
         </div>
 
         <div>
-          <label className="block text-xs font-semibold mb-1.5">Bio</label>
+          <label htmlFor="settings-bio" className="block text-xs font-semibold mb-1.5">Bio</label>
           <textarea
+            id="settings-bio"
             rows={2}
             value={bio}
             onChange={(e) => setBio(e.target.value)}
@@ -112,16 +135,18 @@ export function SettingsPage() {
         </div>
 
         <div>
-          <label className="block text-xs font-semibold mb-2">Avatar Accent Color</label>
+          <p className="block text-xs font-semibold mb-2">Avatar Accent Color</p>
           <div className="flex items-center gap-2.5">
-            {AVATAR_COLORS.map((c) => (
+            {ACCENT_COLORS.map((c) => (
               <button
-                key={c}
+                key={c.hex}
                 type="button"
-                onClick={() => setAvatarColor(c)}
-                style={{ backgroundColor: c }}
+                aria-label={`Select ${c.label} accent`}
+                aria-pressed={avatarColor === c.hex}
+                onClick={() => setAvatarColor(c.hex)}
+                style={{ backgroundColor: c.hex }}
                 className={`w-7 h-7 rounded-full transition-transform ${
-                  avatarColor === c ? 'ring-2 ring-offset-2 ring-indigo-500 scale-110 dark:ring-offset-obsidian-900' : ''
+                  avatarColor === c.hex ? 'ring-2 ring-offset-2 ring-indigo-500 scale-110 dark:ring-offset-obsidian-900' : ''
                 }`}
               />
             ))}
@@ -137,11 +162,37 @@ export function SettingsPage() {
         </button>
       </form>
 
-      {/* Theme Card */}
+      <div className="rounded-2xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-obsidian-900 p-6 space-y-4">
+        <h2 className="font-display font-bold text-base flex items-center gap-2">
+          <Bell className="w-4 h-4 text-indigo-500" /> Notification Preferences
+        </h2>
+        <div className="divide-y divide-slate-100 dark:divide-white/[0.06]">
+          {[
+            { key: 'taskAssigned' as const, label: 'Task assignments', desc: 'Notify me when a teammate assigns a task to me.' },
+            { key: 'comments' as const, label: 'Comments & mentions', desc: 'Notify me when someone comments on my tasks.' },
+            { key: 'deadlines' as const, label: 'Deadline reminders', desc: 'Alert me when assigned tasks are due within 24h or overdue.' },
+            { key: 'statusChanges' as const, label: 'Status transitions', desc: 'Notify me when my assigned tasks move across board columns.' },
+          ].map((item) => (
+            <label key={item.key} className="flex items-center justify-between gap-4 py-3 cursor-pointer">
+              <div>
+                <span className="block text-sm font-semibold">{item.label}</span>
+                <span className="block text-xs text-slate-500 dark:text-slate-400">{item.desc}</span>
+              </div>
+              <input
+                type="checkbox"
+                checked={prefs[item.key]}
+                onChange={() => togglePref(item.key)}
+                className="w-4 h-4 rounded text-indigo-600"
+              />
+            </label>
+          ))}
+        </div>
+      </div>
+
       <div className="rounded-2xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-obsidian-900 p-6">
         <h2 className="font-display font-bold text-base mb-1">Appearance</h2>
         <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">
-          Choose between Strata Obsidian Dark or Crisp Alabaster Light mode.
+          Choose between Strata Obsidian Dark or Crisp Titanium Light mode.
         </p>
         <div className="grid grid-cols-2 gap-3 max-w-sm">
           <button
@@ -169,7 +220,6 @@ export function SettingsPage() {
         </div>
       </div>
 
-      {/* Password Card */}
       <form
         onSubmit={handlePasswordChange}
         className="rounded-2xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-obsidian-900 p-6 space-y-4"
@@ -179,8 +229,9 @@ export function SettingsPage() {
         </h2>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
-            <label className="block text-xs font-semibold mb-1.5">Current Password</label>
+            <label htmlFor="curr-pass" className="block text-xs font-semibold mb-1.5">Current Password</label>
             <input
+              id="curr-pass"
               type="password"
               required
               value={currentPassword}
@@ -189,8 +240,9 @@ export function SettingsPage() {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold mb-1.5">New Password (min 6 chars)</label>
+            <label htmlFor="new-pass" className="block text-xs font-semibold mb-1.5">New Password (min 6 chars)</label>
             <input
+              id="new-pass"
               type="password"
               required
               minLength={6}

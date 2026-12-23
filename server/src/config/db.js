@@ -9,7 +9,9 @@ export async function connectDB(uri = env.mongoUri) {
   let connectionString = uri;
   if (!connectionString && env.nodeEnv !== 'production') {
     const { MongoMemoryServer } = await import('mongodb-memory-server');
-    memoryServer = await MongoMemoryServer.create();
+    memoryServer = await MongoMemoryServer.create({
+      instance: { launchTimeout: 30000 },
+    });
     connectionString = memoryServer.getUri('strata_pm');
   }
 

@@ -5,7 +5,6 @@ import { env } from './config/env.js';
 import { connectDB, disconnectDB } from './config/db.js';
 import { createApp } from './app.js';
 import { setIO } from './utils/realtime.js';
-import { seedDemoData } from './utils/seed.js';
 import { Workspace } from './models/Workspace.js';
 
 const app = createApp();
@@ -13,7 +12,7 @@ const server = http.createServer(app);
 
 const io = new Server(server, {
   cors: {
-    origin: [env.clientUrl, 'http://localhost:5173', 'http://127.0.0.1:5173'],
+    origin: env.allowedOrigins,
     credentials: true,
   },
 });
@@ -57,7 +56,6 @@ setIO(io);
 
 async function bootstrap() {
   await connectDB();
-  await seedDemoData();
   server.listen(env.port, () => {
     console.log(`Strata API + Socket.IO running on http://localhost:${env.port}`);
   });

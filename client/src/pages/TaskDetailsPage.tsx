@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -7,30 +7,31 @@ import {
   Paperclip,
   Plus,
   Send,
+  Tag,
   Trash2,
   Upload,
   Download,
+  X,
 } from 'lucide-react';
-import { apiFetch } from '../lib/api';
-import { getSocket } from '../lib/socket';
+import { apiFetch, getToken } from '../lib/api';
+import { connectSocket, getSocket } from '../lib/socket';
 import { useAuth } from '../context/AuthContext';
-import { useWorkspace } from '../context/WorkspaceContext';
 import { useToast } from '../context/ToastContext';
 import { Avatar } from '../components/ui/Avatar';
 import { PriorityBadge, StatusBadge } from '../components/ui/Badge';
 import { Skeleton } from '../components/ui/Skeleton';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
-import type { Comment, Role, Task, TaskPriority, TaskStatus } from '../types';
+import type { Comment, Role, Task, TaskPriority, TaskStatus, WorkspaceMember } from '../types';
 
 export function TaskDetailsPage() {
   const { taskId } = useParams<{ taskId: string }>();
   const navigate = useNavigate();
   const { user } = useAuth();
-  const { activeWorkspace } = useWorkspace();
   const { toast } = useToast();
 
   const [task, setTask] = useState<Task | null>(null);
   const [comments, setComments] = useState<Comment[]>([]);
+  const [members, setMembers] = useState<WorkspaceMember[]>([]);
   const [myRole, setMyRole] = useState<Role>('member');
   const [loading, setLoading] = useState(true);
 
@@ -38,24 +39,35 @@ export function TaskDetailsPage() {
   const [description, setDescription] = useState('');
   const [commentText, setCommentText] = useState('');
   const [newSubtask, setNewSubtask] = useState('');
+  const [newTag, setNewTag] = useState('');
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
 
+  const dirtyTitleRef = useRef(false);
+  const dirtyDescRef = useRef(false);
+
   const canEdit = myRole !== 'viewer';
+  const canDeleteAnyComment = myRole === 'owner' || myRole === 'admin';
 
   const loadTask = useCallback(async () => {
     if (!taskId) return;
     setLoading(true);
     try {
-      const data = await apiFetch<{ task: Task; comments: Comment[]; myRole: Role }>(
-        `/api/tasks/${taskId}`
-      );
+      const data = await apiFetch<{
+        task: Task;
+        comments: Comment[];
+        myRole: Role;
+        workspaceMembers?: WorkspaceMember[];
+      }>(`/api/tasks/${taskId}`);
       setTask(data.task);
       setTitle(data.task.title);
       setDescription(data.task.description || '');
+      dirtyTitleRef.current = false;
+      dirtyDescRef.current = false;
       setComments(data.comments);
       setMyRole(data.myRole);
+      if (data.workspaceMembers) setMembers(data.workspaceMembers);
     } catch (err: any) {
       toast('Task not found', 'error', err.message);
       navigate('/board');
@@ -69,14 +81,14 @@ export function TaskDetailsPage() {
   }, [loadTask]);
 
   useEffect(() => {
-    const socket = getSocket();
+    const socket = getSocket() || connectSocket();
     if (!socket || !taskId) return;
 
     const onUpdated = (updated: Task) => {
       if (updated._id === taskId) {
         setTask(updated);
-        setTitle(updated.title);
-        setDescription(updated.description || '');
+        if (!dirtyTitleRef.current) setTitle(updated.title);
+        if (!dirtyDescRef.current) setDescription(updated.description || '');
       }
     };
     const onCommentCreated = (payload: { taskId: string; comment: Comment }) => {
@@ -114,6 +126,8 @@ export function TaskDetailsPage() {
         body: JSON.stringify(updates),
       });
       setTask(data.task);
+      if (updates.title !== undefined) dirtyTitleRef.current = false;
+      if (updates.description !== undefined) dirtyDescRef.current = false;
       toast('Task updated', 'success');
     } catch (err: any) {
       toast('Update failed', 'error', err.message);
@@ -138,6 +152,29 @@ export function TaskDetailsPage() {
     await patchTask({ subtasks: nextSubs });
   };
 
+  const removeSubtask = async (index: number) => {
+    if (!task || !canEdit) return;
+    const nextSubs = task.subtasks.filter((_, i) => i !== index);
+    await patchTask({ subtasks: nextSubs });
+  };
+
+  const handleAddTag = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!task || !newTag.trim() || !canEdit) return;
+    const tag = newTag.trim().toLowerCase();
+    if (task.tags.includes(tag)) {
+      setNewTag('');
+      return;
+    }
+    setNewTag('');
+    await patchTask({ tags: [...task.tags, tag] });
+  };
+
+  const removeTag = async (tag: string) => {
+    if (!task || !canEdit) return;
+    await patchTask({ tags: task.tags.filter((t) => t !== tag) });
+  };
+
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !task) return;
@@ -159,6 +196,41 @@ export function TaskDetailsPage() {
     }
   };
 
+  const handleDownloadAttachment = async (attId: string, originalName: string) => {
+    if (!task) return;
+    try {
+      const token = getToken();
+      const base = import.meta.env.VITE_API_URL || '';
+      const res = await fetch(`${base}/api/tasks/${task._id}/attachments/${attId}/download`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        credentials: 'include',
+      });
+      if (!res.ok) throw new Error('Download failed');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = originalName;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      toast('Could not download file', 'error', err.message);
+    }
+  };
+
+  const handleDeleteAttachment = async (attId: string) => {
+    if (!task || !canEdit) return;
+    try {
+      const data = await apiFetch<{ task: Task }>(`/api/tasks/${task._id}/attachments/${attId}`, {
+        method: 'DELETE',
+      });
+      setTask(data.task);
+      toast('Attachment removed', 'success');
+    } catch (err: any) {
+      toast('Could not remove attachment', 'error', err.message);
+    }
+  };
+
   const handleAddComment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!task || !commentText.trim()) return;
@@ -173,6 +245,16 @@ export function TaskDetailsPage() {
       setCommentText('');
     } catch (err: any) {
       toast('Failed to post comment', 'error', err.message);
+    }
+  };
+
+  const handleDeleteComment = async (commentId: string) => {
+    try {
+      await apiFetch(`/api/comments/${commentId}`, { method: 'DELETE' });
+      setComments((prev) => prev.filter((c) => c._id !== commentId));
+      toast('Comment deleted', 'success');
+    } catch (err: any) {
+      toast('Delete failed', 'error', err.message);
     }
   };
 
@@ -216,7 +298,6 @@ export function TaskDetailsPage() {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Left Main Editor */}
         <div className="lg:col-span-2 space-y-6">
           <div className="rounded-2xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-obsidian-900 p-6 space-y-4">
             <div className="flex flex-wrap items-center gap-2.5">
@@ -228,24 +309,32 @@ export function TaskDetailsPage() {
             </div>
 
             <input
+              aria-label="Task title"
               disabled={!canEdit}
               value={title}
-              onChange={(e) => setTitle(e.target.value)}
+              onChange={(e) => {
+                dirtyTitleRef.current = true;
+                setTitle(e.target.value);
+              }}
               onBlur={() => {
-                if (title.trim() && title !== task.title) patchTask({ title });
+                if (title.trim() && title !== task.title) patchTask({ title: title.trim() });
               }}
               className="w-full font-display font-bold text-xl sm:text-2xl bg-transparent outline-none focus:ring-2 focus:ring-indigo-500/30 rounded-lg px-1 -mx-1"
             />
 
             <div>
-              <label className="block text-xs font-semibold text-slate-400 mb-1.5">
+              <label htmlFor="task-detail-desc" className="block text-xs font-semibold text-slate-400 mb-1.5">
                 Description
               </label>
               <textarea
+                id="task-detail-desc"
                 disabled={!canEdit}
                 rows={4}
                 value={description}
-                onChange={(e) => setDescription(e.target.value)}
+                onChange={(e) => {
+                  dirtyDescRef.current = true;
+                  setDescription(e.target.value);
+                }}
                 placeholder="Add implementation details, links, or acceptance criteria..."
                 className="w-full p-3.5 text-sm rounded-xl border border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-white/[0.03] outline-none focus:border-indigo-500"
               />
@@ -268,21 +357,33 @@ export function TaskDetailsPage() {
               </h3>
               <div className="space-y-2 mb-3">
                 {task.subtasks.map((sub, i) => (
-                  <label
+                  <div
                     key={sub._id || i}
-                    className="flex items-center gap-2.5 p-2.5 rounded-xl bg-slate-50 dark:bg-white/[0.03] cursor-pointer"
+                    className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-white/[0.03]"
                   >
-                    <input
-                      type="checkbox"
-                      disabled={!canEdit}
-                      checked={sub.completed}
-                      onChange={() => toggleSubtask(i)}
-                      className="rounded text-indigo-600"
-                    />
-                    <span className={`text-sm ${sub.completed ? 'line-through text-slate-400' : ''}`}>
-                      {sub.title}
-                    </span>
-                  </label>
+                    <label className="flex items-center gap-2.5 cursor-pointer flex-1 min-w-0">
+                      <input
+                        type="checkbox"
+                        disabled={!canEdit}
+                        checked={sub.completed}
+                        onChange={() => toggleSubtask(i)}
+                        className="rounded text-indigo-600"
+                      />
+                      <span className={`text-sm truncate ${sub.completed ? 'line-through text-slate-400' : ''}`}>
+                        {sub.title}
+                      </span>
+                    </label>
+                    {canEdit && (
+                      <button
+                        type="button"
+                        onClick={() => removeSubtask(i)}
+                        aria-label={`Remove subtask ${sub.title}`}
+                        className="p-1 text-slate-400 hover:text-rose-500"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                 ))}
               </div>
               {canEdit && (
@@ -291,6 +392,7 @@ export function TaskDetailsPage() {
                     value={newSubtask}
                     onChange={(e) => setNewSubtask(e.target.value)}
                     placeholder="Add a checklist item..."
+                    aria-label="New subtask title"
                     className="flex-1 px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.04] outline-none"
                   />
                   <button
@@ -324,21 +426,34 @@ export function TaskDetailsPage() {
                   {task.attachments.map((att) => (
                     <div
                       key={att._id}
-                      className="flex items-center justify-between p-3 rounded-xl border border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-white/[0.02]"
+                      className="flex items-center justify-between gap-2 p-3 rounded-xl border border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-white/[0.02]"
                     >
                       <div className="min-w-0">
                         <p className="text-xs font-semibold truncate">{att.originalName}</p>
                         <p className="text-[10px] text-slate-400">{Math.round(att.size / 1024)} KB</p>
                       </div>
-                      <a
-                        href={att.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="p-1.5 rounded-lg text-indigo-500 hover:bg-indigo-500/10"
-                        title="Download"
-                      >
-                        <Download className="w-4 h-4" />
-                      </a>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadAttachment(att._id, att.originalName)}
+                          className="p-1.5 rounded-lg text-indigo-500 hover:bg-indigo-500/10"
+                          aria-label={`Download ${att.originalName}`}
+                          title="Download"
+                        >
+                          <Download className="w-4 h-4" />
+                        </button>
+                        {canEdit && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteAttachment(att._id)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10"
+                            aria-label={`Delete ${att.originalName}`}
+                            title="Delete attachment"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -353,22 +468,37 @@ export function TaskDetailsPage() {
               {comments.length === 0 ? (
                 <p className="text-xs text-slate-400">No comments yet. Start the discussion below.</p>
               ) : (
-                comments.map((c) => (
-                  <div key={c._id} className="flex items-start gap-3">
-                    <Avatar name={c.author.name} color={c.author.avatarColor} size="sm" />
-                    <div className="flex-1 rounded-xl bg-slate-50 dark:bg-white/[0.03] border border-slate-100 dark:border-white/[0.06] p-3">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold">{c.author.name}</span>
-                        <span className="text-[10px] text-slate-400">
-                          {new Date(c.createdAt).toLocaleString()}
-                        </span>
+                comments.map((c) => {
+                  const canRemove = c.author._id === user?._id || canDeleteAnyComment;
+                  return (
+                    <div key={c._id} className="flex items-start gap-3">
+                      <Avatar name={c.author.name} color={c.author.avatarColor} size="sm" />
+                      <div className="flex-1 rounded-xl bg-slate-50 dark:bg-white/[0.03] border border-slate-100 dark:border-white/[0.06] p-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold">{c.author.name}</span>
+                          <div className="flex items-center gap-2">
+                            <span className="text-[10px] text-slate-400">
+                              {new Date(c.createdAt).toLocaleString()}
+                            </span>
+                            {canRemove && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteComment(c._id)}
+                                aria-label="Delete comment"
+                                className="text-slate-400 hover:text-rose-500"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <p className="text-sm text-slate-700 dark:text-slate-300 mt-1 whitespace-pre-wrap">
+                          {c.content}
+                        </p>
                       </div>
-                      <p className="text-sm text-slate-700 dark:text-slate-300 mt-1 whitespace-pre-wrap">
-                        {c.content}
-                      </p>
                     </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
 
@@ -379,6 +509,7 @@ export function TaskDetailsPage() {
                   value={commentText}
                   onChange={(e) => setCommentText(e.target.value)}
                   placeholder="Write a comment..."
+                  aria-label="Write a comment"
                   className="flex-1 px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.04] outline-none focus:border-indigo-500"
                 />
                 <button
@@ -398,8 +529,9 @@ export function TaskDetailsPage() {
             <h3 className="font-display font-bold text-sm">Task Properties</h3>
 
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Status</label>
+              <label htmlFor="prop-status" className="block text-xs text-slate-400 mb-1">Status</label>
               <select
+                id="prop-status"
                 disabled={!canEdit}
                 value={task.status}
                 onChange={(e) => patchTask({ status: e.target.value as TaskStatus })}
@@ -413,8 +545,9 @@ export function TaskDetailsPage() {
             </div>
 
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Priority</label>
+              <label htmlFor="prop-priority" className="block text-xs text-slate-400 mb-1">Priority</label>
               <select
+                id="prop-priority"
                 disabled={!canEdit}
                 value={task.priority}
                 onChange={(e) => patchTask({ priority: e.target.value as TaskPriority })}
@@ -428,15 +561,16 @@ export function TaskDetailsPage() {
             </div>
 
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Assignee</label>
+              <label htmlFor="prop-assignee" className="block text-xs text-slate-400 mb-1">Assignee</label>
               <select
+                id="prop-assignee"
                 disabled={!canEdit}
                 value={task.assignee?._id || ''}
                 onChange={(e) => patchTask({ assignee: e.target.value || null })}
                 className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-obsidian-850 outline-none"
               >
                 <option value="">Unassigned</option>
-                {activeWorkspace?.members.map((m) => (
+                {members.map((m) => (
                   <option key={m.user._id} value={m.user._id}>
                     {m.user.name}
                   </option>
@@ -445,16 +579,60 @@ export function TaskDetailsPage() {
             </div>
 
             <div>
-              <label className="block text-xs text-slate-400 mb-1 flex items-center gap-1">
+              <label htmlFor="prop-deadline" className="block text-xs text-slate-400 mb-1 flex items-center gap-1">
                 <Calendar className="w-3 h-3" /> Deadline
               </label>
               <input
+                id="prop-deadline"
                 type="date"
                 disabled={!canEdit}
                 value={task.deadline ? task.deadline.slice(0, 10) : ''}
                 onChange={(e) => patchTask({ deadline: e.target.value || null })}
                 className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-obsidian-850 outline-none"
               />
+            </div>
+
+            <div>
+              <p className="block text-xs text-slate-400 mb-1.5 flex items-center gap-1">
+                <Tag className="w-3 h-3" /> Tags
+              </p>
+              <div className="flex flex-wrap gap-1.5 mb-2">
+                {task.tags.map((tag) => (
+                  <span
+                    key={tag}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] rounded-lg bg-slate-100 dark:bg-white/[0.06] text-slate-700 dark:text-slate-300"
+                  >
+                    #{tag}
+                    {canEdit && (
+                      <button
+                        type="button"
+                        onClick={() => removeTag(tag)}
+                        aria-label={`Remove tag ${tag}`}
+                        className="text-slate-400 hover:text-rose-500"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </span>
+                ))}
+              </div>
+              {canEdit && (
+                <form onSubmit={handleAddTag} className="flex gap-1.5">
+                  <input
+                    value={newTag}
+                    onChange={(e) => setNewTag(e.target.value)}
+                    placeholder="Add tag..."
+                    aria-label="New tag"
+                    className="flex-1 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.04] outline-none"
+                  />
+                  <button
+                    type="submit"
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-white/10 text-white text-xs font-semibold"
+                  >
+                    Add
+                  </button>
+                </form>
+              )}
             </div>
 
             <div className="pt-3 border-t border-slate-100 dark:border-white/[0.06] text-xs text-slate-400 space-y-1">

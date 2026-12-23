@@ -1,18 +1,18 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Sparkles, ArrowRight, Zap } from 'lucide-react';
+import { Sparkles, ArrowRight } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
+import { GoogleSignInButton } from '../components/GoogleSignInButton';
 
 export function LoginPage() {
-  const { login, loginDemo } = useAuth();
+  const { login } = useAuth();
   const { toast } = useToast();
   const navigate = useNavigate();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
-  const [demoLoading, setDemoLoading] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -25,19 +25,6 @@ export function LoginPage() {
       toast('Login failed', 'error', err.message);
     } finally {
       setLoading(false);
-    }
-  };
-
-  const handleDemo = async () => {
-    setDemoLoading(true);
-    try {
-      await loginDemo();
-      toast('Signed in as Alex Rivera', 'success', 'Loaded Strata Product Studio demo workspace.');
-      navigate('/dashboard');
-    } catch (err: any) {
-      toast('Demo login failed', 'error', err.message);
-    } finally {
-      setDemoLoading(false);
     }
   };
 
@@ -56,15 +43,9 @@ export function LoginPage() {
           Continue managing your projects, sprints, and team velocity.
         </p>
 
-        <button
-          type="button"
-          disabled={demoLoading}
-          onClick={handleDemo}
-          className="mt-6 w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl border border-indigo-500/30 bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-600 dark:text-indigo-300 text-sm font-semibold transition-colors"
-        >
-          <Zap className="w-4 h-4" />
-          {demoLoading ? 'Loading Demo Workspace...' : 'One-Click Demo Account (Alex Rivera)'}
-        </button>
+        <div className="mt-6">
+          <GoogleSignInButton mode="signin" onSuccess={() => navigate('/dashboard')} />
+        </div>
 
         <div className="relative my-6">
           <div className="absolute inset-0 flex items-center">
@@ -83,12 +64,17 @@ export function LoginPage() {
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="alex@strata.dev"
+              placeholder="you@example.com"
               className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.04] outline-none focus:border-indigo-500"
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold mb-1.5">Password</label>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="block text-xs font-semibold">Password</label>
+              <Link to="/forgot-password" className="text-xs font-semibold text-indigo-500 hover:underline">
+                Forgot password?
+              </Link>
+            </div>
             <input
               type="password"
               required

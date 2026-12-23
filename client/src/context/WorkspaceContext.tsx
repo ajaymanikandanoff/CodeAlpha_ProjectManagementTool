@@ -1,6 +1,6 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { apiFetch } from '../lib/api';
-import { connectSocket } from '../lib/socket';
+import { connectSocket, disconnectSocket } from '../lib/socket';
 import { useAuth } from './AuthContext';
 import { useToast } from './ToastContext';
 import type { NotificationItem, Project, Workspace } from '../types';
@@ -31,6 +31,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [unreadCount, setUnreadCount] = useState(0);
   const [loadingWorkspaces, setLoadingWorkspaces] = useState(false);
 
+  const activeWsRef = useRef(activeWorkspaceId);
+  activeWsRef.current = activeWorkspaceId;
+
   const setActiveWorkspaceId = useCallback((id: string) => {
     setActiveWorkspaceIdState(id);
     if (id) localStorage.setItem('strata_active_ws', id);
@@ -48,7 +51,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       const data = await apiFetch<{ workspaces: Workspace[] }>('/api/workspaces');
       setWorkspaces(data.workspaces);
       if (data.workspaces.length > 0) {
-        const exists = data.workspaces.some((w) => w._id === activeWorkspaceId);
+        const exists = data.workspaces.some((w) => w._id === activeWsRef.current);
         if (!exists) {
           setActiveWorkspaceId(data.workspaces[0]._id);
         }
@@ -60,11 +63,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setLoadingWorkspaces(false);
     }
-  }, [user, activeWorkspaceId, setActiveWorkspaceId]);
+  }, [user, setActiveWorkspaceId]);
 
   const refreshProjects = useCallback(
     async (wsId?: string) => {
-      const targetId = wsId || activeWorkspaceId;
+      const targetId = wsId || activeWsRef.current;
       if (!user || !targetId) {
         setProjects([]);
         return;
@@ -76,7 +79,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         setProjects([]);
       }
     },
-    [user, activeWorkspaceId]
+    [user]
   );
 
   const refreshUnreadCount = useCallback(async () => {
@@ -97,6 +100,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         .then(() => refreshUnreadCount())
         .catch(() => {});
     } else {
+      disconnectSocket();
       setWorkspaces([]);
       setProjects([]);
       setUnreadCount(0);
@@ -107,9 +111,17 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     if (activeWorkspaceId && user) {
       refreshProjects(activeWorkspaceId);
       const socket = connectSocket();
-      socket?.emit('workspace:join', activeWorkspaceId);
+      if (!socket) return;
+
+      const joinCurrent = () => {
+        socket.emit('workspace:join', activeWorkspaceId);
+      };
+      if (socket.connected) joinCurrent();
+      socket.on('connect', joinCurrent);
+
       return () => {
-        socket?.emit('workspace:leave', activeWorkspaceId);
+        socket.off('connect', joinCurrent);
+        socket.emit('workspace:leave', activeWorkspaceId);
       };
     }
   }, [activeWorkspaceId, user, refreshProjects]);
@@ -124,6 +136,10 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       toast(notif.title, 'info', notif.message);
     };
 
+    const onNotifCount = (count: number) => {
+      setUnreadCount(count);
+    };
+
     const onProjectChange = () => {
       refreshProjects();
     };
@@ -133,6 +149,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     };
 
     socket.on('notification:new', onNotification);
+    socket.on('notification:count', onNotifCount);
     socket.on('project:created', onProjectChange);
     socket.on('project:updated', onProjectChange);
     socket.on('project:deleted', onProjectChange);
@@ -143,6 +160,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
     return () => {
       socket.off('notification:new', onNotification);
+      socket.off('notification:count', onNotifCount);
       socket.off('project:created', onProjectChange);
       socket.off('project:updated', onProjectChange);
       socket.off('project:deleted', onProjectChange);

@@ -1,11 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { Modal } from '../ui/Modal';
 import { apiFetch } from '../../lib/api';
+import { ACCENT_COLORS } from '../../lib/constants';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import { useToast } from '../../context/ToastContext';
 import type { Workspace } from '../../types';
-
-const COLORS = ['#4F46E5', '#0EA5E9', '#10B981', '#F59E0B', '#EC4899', '#8B5CF6'];
 
 interface CreateWorkspaceModalProps {
   open: boolean;
@@ -74,10 +73,11 @@ export function CreateWorkspaceModal({
     >
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
-          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+          <label htmlFor="ws-name" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
             Workspace Name *
           </label>
           <input
+            id="ws-name"
             required
             value={name}
             onChange={(e) => setName(e.target.value)}
@@ -86,10 +86,11 @@ export function CreateWorkspaceModal({
           />
         </div>
         <div>
-          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+          <label htmlFor="ws-desc" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
             Description
           </label>
           <textarea
+            id="ws-desc"
             rows={3}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
@@ -98,18 +99,20 @@ export function CreateWorkspaceModal({
           />
         </div>
         <div>
-          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+          <p className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
             Brand Accent
-          </label>
+          </p>
           <div className="flex items-center gap-2.5">
-            {COLORS.map((c) => (
+            {ACCENT_COLORS.map((c) => (
               <button
-                key={c}
+                key={c.hex}
                 type="button"
-                onClick={() => setColor(c)}
-                style={{ backgroundColor: c }}
+                aria-label={`Select ${c.label} accent`}
+                aria-pressed={color === c.hex}
+                onClick={() => setColor(c.hex)}
+                style={{ backgroundColor: c.hex }}
                 className={`w-7 h-7 rounded-full transition-transform ${
-                  color === c ? 'ring-2 ring-offset-2 ring-indigo-500 scale-110 dark:ring-offset-obsidian-900' : ''
+                  color === c.hex ? 'ring-2 ring-offset-2 ring-indigo-500 scale-110 dark:ring-offset-obsidian-900' : ''
                 }`}
               />
             ))}

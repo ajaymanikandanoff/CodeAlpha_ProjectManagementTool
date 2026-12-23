@@ -1,5 +1,12 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import {
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  signOut,
+  updateProfile as updateFirebaseProfile,
+} from 'firebase/auth';
 import { apiFetch, getToken, setToken } from '../lib/api';
+import { auth, isFirebaseConfigured } from '../lib/firebase';
 import { connectSocket, disconnectSocket } from '../lib/socket';
 import type { User } from '../types';
 
@@ -7,8 +14,8 @@ interface AuthContextValue {
   user: User | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<void>;
+  loginWithGoogle: (idToken: string) => Promise<User>;
   register: (payload: { name: string; email: string; password: string; jobTitle?: string }) => Promise<void>;
-  loginDemo: () => Promise<void>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
   updateUserLocal: (user: User) => void;
@@ -44,6 +51,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [refreshUser]);
 
   const login = async (email: string, password: string) => {
+    if (isFirebaseConfigured && auth) {
+      try {
+        const cred = await signInWithEmailAndPassword(auth, email, password);
+        const idToken = await cred.user.getIdToken();
+        const data = await apiFetch<{ token: string; user: User }>('/api/auth/google', {
+          method: 'POST',
+          body: JSON.stringify({ idToken }),
+        });
+        setToken(data.token);
+        setUser(data.user);
+        connectSocket();
+        return;
+      } catch {
+        // Fall back to MongoDB password auth for seeded/legacy accounts
+      }
+    }
     const data = await apiFetch<{ token: string; user: User }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
@@ -51,6 +74,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setToken(data.token);
     setUser(data.user);
     connectSocket();
+  };
+
+  const loginWithGoogle = async (idToken: string) => {
+    const data = await apiFetch<{ token: string; user: User }>('/api/auth/google', {
+      method: 'POST',
+      body: JSON.stringify({ idToken }),
+    });
+    setToken(data.token);
+    setUser(data.user);
+    connectSocket();
+    return data.user;
   };
 
   const register = async (payload: {
@@ -63,21 +97,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       method: 'POST',
       body: JSON.stringify(payload),
     });
-    setToken(data.token);
-    setUser(data.user);
-    connectSocket();
-  };
-
-  const loginDemo = async () => {
-    const data = await apiFetch<{ token: string; user: User }>('/api/auth/demo', {
-      method: 'POST',
-    });
+    if (isFirebaseConfigured && auth) {
+      try {
+        const cred = await createUserWithEmailAndPassword(auth, payload.email, payload.password);
+        await updateFirebaseProfile(cred.user, { displayName: payload.name });
+      } catch {
+        // User may already exist in Firebase Auth across shared apps
+      }
+    }
     setToken(data.token);
     setUser(data.user);
     connectSocket();
   };
 
   const logout = async () => {
+    if (auth) await signOut(auth).catch(() => {});
     await apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
     setToken(null);
     setUser(null);
@@ -88,7 +122,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <AuthContext.Provider
-      value={{ user, loading, login, register, loginDemo, logout, refreshUser, updateUserLocal }}
+      value={{ user, loading, login, loginWithGoogle, register, logout, refreshUser, updateUserLocal }}
     >
       {children}
     </AuthContext.Provider>

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Bell, CheckCheck, Clock } from 'lucide-react';
+import { Bell, CheckCheck, Clock, Trash2 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { useToast } from '../context/ToastContext';
@@ -56,6 +56,27 @@ export function NotificationsPage() {
     }
   };
 
+  const removeOne = async (id: string, wasUnread: boolean) => {
+    try {
+      await apiFetch(`/api/notifications/${id}`, { method: 'DELETE' });
+      setNotifications((prev) => prev.filter((n) => n._id !== id));
+      if (wasUnread) setUnreadCount((c) => Math.max(0, c - 1));
+    } catch (err: any) {
+      toast('Could not remove notification', 'error', err.message);
+    }
+  };
+
+  const clearAll = async () => {
+    try {
+      await apiFetch('/api/notifications', { method: 'DELETE' });
+      setNotifications([]);
+      setUnreadCount(0);
+      toast('Notifications cleared', 'success');
+    } catch (err: any) {
+      toast('Could not clear notifications', 'error', err.message);
+    }
+  };
+
   return (
     <div className="space-y-6 max-w-4xl">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -66,7 +87,7 @@ export function NotificationsPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <button
             onClick={() => setUnreadOnly((v) => !v)}
             className={`px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors ${
@@ -83,6 +104,14 @@ export function NotificationsPage() {
           >
             <CheckCheck className="w-3.5 h-3.5" /> Mark all read
           </button>
+          {notifications.length > 0 && (
+            <button
+              onClick={clearAll}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-rose-500/30 text-rose-500 hover:bg-rose-500/10"
+            >
+              <Trash2 className="w-3.5 h-3.5" /> Clear all
+            </button>
+          )}
         </div>
       </div>
 
@@ -145,6 +174,13 @@ export function NotificationsPage() {
                     Mark read
                   </button>
                 )}
+                <button
+                  onClick={() => removeOne(n._id, !n.read)}
+                  aria-label="Delete notification"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
               </div>
             </div>
           ))}

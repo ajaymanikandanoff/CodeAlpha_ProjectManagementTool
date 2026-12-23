@@ -1,7 +1,8 @@
 import { Router } from 'express';
+import { param } from 'express-validator';
 import { Notification } from '../models/Notification.js';
 import { Task } from '../models/Task.js';
-import { asyncHandler } from '../middleware/errorHandler.js';
+import { asyncHandler, validate } from '../middleware/errorHandler.js';
 import { requireAuth } from '../middleware/auth.js';
 import { createNotification } from '../utils/realtime.js';
 
@@ -40,6 +41,8 @@ router.patch(
 
 router.patch(
   '/:id/read',
+  [param('id').isMongoId()],
+  validate,
   asyncHandler(async (req, res) => {
     const notification = await Notification.findOneAndUpdate(
       { _id: req.params.id, recipient: req.user._id },
@@ -50,6 +53,30 @@ router.patch(
       return res.status(404).json({ message: 'Notification not found' });
     }
     res.json({ notification });
+  })
+);
+
+router.delete(
+  '/:id',
+  [param('id').isMongoId()],
+  validate,
+  asyncHandler(async (req, res) => {
+    const deleted = await Notification.findOneAndDelete({
+      _id: req.params.id,
+      recipient: req.user._id,
+    });
+    if (!deleted) {
+      return res.status(404).json({ message: 'Notification not found' });
+    }
+    res.json({ message: 'Notification removed' });
+  })
+);
+
+router.delete(
+  '/',
+  asyncHandler(async (req, res) => {
+    await Notification.deleteMany({ recipient: req.user._id });
+    res.json({ message: 'Notifications cleared' });
   })
 );
 

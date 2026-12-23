@@ -15,7 +15,7 @@ let projectId;
 let taskId;
 
 before(async () => {
-  mongod = await MongoMemoryServer.create();
+  mongod = await MongoMemoryServer.create({ instance: { launchTimeout: 30000 } });
   await mongoose.connect(mongod.getUri('strata_test'));
   app = createApp();
 });
@@ -161,4 +161,62 @@ test('Project CRUD & Task CRUD + Kanban Move + Comments + Viewer RBAC', async ()
     .set('Authorization', `Bearer ${viewerToken}`);
   assert.equal(actRes.status, 200);
   assert.ok(actRes.body.activities.length >= 3);
+});
+
+test('Pending invites, global search, sanitization, attachment auth, and Kanban reorder', async () => {
+  // Pending invite for unregistered user -> auto-joins on registration
+  const pendingRes = await request(app)
+    .post(`/api/workspaces/${workspaceId}/members`)
+    .set('Authorization', `Bearer ${ownerToken}`)
+    .send({ email: 'charlie@test.dev', role: 'member' });
+  assert.equal(pendingRes.status, 202);
+  assert.equal(pendingRes.body.pending, true);
+
+  const charlieReg = await request(app).post('/api/auth/register').send({
+    name: 'Charlie New',
+    email: 'charlie@test.dev',
+    password: 'Password123!',
+  });
+  assert.equal(charlieReg.status, 201);
+  const charlieWs = await request(app)
+    .get('/api/workspaces')
+    .set('Authorization', `Bearer ${charlieReg.body.token}`);
+  assert.ok(charlieWs.body.workspaces.some((w) => w._id === workspaceId));
+
+  // Unescaped regex characters in search must not crash with 500
+  const safeSearch = await request(app)
+    .get(`/api/workspaces/${workspaceId}/search?q=[unclosed`)
+    .set('Authorization', `Bearer ${ownerToken}`);
+  assert.equal(safeSearch.status, 200);
+
+  // Create second task & test orderedIds bulk reorder
+  const t2Res = await request(app)
+    .post(`/api/workspaces/${workspaceId}/tasks`)
+    .set('Authorization', `Bearer ${memberToken}`)
+    .send({ projectId, title: 'Second ordered task', status: 'todo' });
+  assert.equal(t2Res.status, 201);
+  const t2Id = t2Res.body.task._id;
+
+  const reorderRes = await request(app)
+    .patch(`/api/tasks/${t2Id}/move`)
+    .set('Authorization', `Bearer ${memberToken}`)
+    .send({ status: 'completed', order: 0, orderedIds: [t2Id, taskId] });
+  assert.equal(reorderRes.status, 200);
+
+  // Upload attachment & verify authenticated download blocks strangers
+  const uploadRes = await request(app)
+    .post(`/api/tasks/${taskId}/attachments`)
+    .set('Authorization', `Bearer ${memberToken}`)
+    .attach('file', Buffer.from('hello strata'), { filename: 'notes.txt', contentType: 'text/plain' });
+  assert.equal(uploadRes.status, 201);
+  const attUrl = uploadRes.body.task.attachments[0].url;
+  assert.ok(attUrl.startsWith('/api/tasks/'));
+
+  const unauthDownload = await request(app).get(attUrl);
+  assert.equal(unauthDownload.status, 401);
+
+  const authDownload = await request(app)
+    .get(attUrl)
+    .set('Authorization', `Bearer ${viewerToken}`);
+  assert.equal(authDownload.status, 200);
 });

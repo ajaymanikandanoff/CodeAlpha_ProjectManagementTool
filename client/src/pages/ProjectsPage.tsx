@@ -8,11 +8,12 @@ import { ProjectStatusBadge } from '../components/ui/Badge';
 import { Avatar } from '../components/ui/Avatar';
 import { EmptyState } from '../components/ui/EmptyState';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
+import { Skeleton } from '../components/ui/Skeleton';
 import { CreateProjectModal } from '../components/modals/CreateProjectModal';
 import type { Project } from '../types';
 
 export function ProjectsPage() {
-  const { activeWorkspace, projects, refreshProjects } = useWorkspace();
+  const { activeWorkspace, projects, loadingWorkspaces, refreshProjects } = useWorkspace();
   const { toast } = useToast();
 
   const [search, setSearch] = useState('');
@@ -101,7 +102,11 @@ export function ProjectsPage() {
         </select>
       </div>
 
-      {filtered.length === 0 ? (
+      {loadingWorkspaces && projects.length === 0 ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+          {[0, 1, 2].map((i) => <Skeleton key={i} className="h-52" />)}
+        </div>
+      ) : filtered.length === 0 ? (
         <EmptyState
           icon={FolderKanban}
           title="No projects found"

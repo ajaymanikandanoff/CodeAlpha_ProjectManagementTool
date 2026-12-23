@@ -3,6 +3,8 @@ import { Link } from 'react-router-dom';
 import {
   AreaChart,
   Area,
+  BarChart,
+  Bar,
   XAxis,
   YAxis,
   Tooltip,
@@ -22,12 +24,13 @@ import {
   Layers,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import { getSocket } from '../lib/socket';
+import { connectSocket, getSocket } from '../lib/socket';
+import { useChartTooltipStyle } from '../lib/constants';
 import { useAuth } from '../context/AuthContext';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { DashboardSkeleton } from '../components/ui/Skeleton';
 import { EmptyState } from '../components/ui/EmptyState';
-import { PriorityBadge, StatusBadge } from '../components/ui/Badge';
+import { PriorityBadge } from '../components/ui/Badge';
 import { Avatar } from '../components/ui/Avatar';
 import { CreateWorkspaceModal } from '../components/modals/CreateWorkspaceModal';
 import type { WorkspaceAnalytics } from '../types';
@@ -35,7 +38,9 @@ import type { WorkspaceAnalytics } from '../types';
 export function DashboardPage() {
   const { user } = useAuth();
   const { activeWorkspace } = useWorkspace();
+  const tooltipStyle = useChartTooltipStyle();
   const [analytics, setAnalytics] = useState<WorkspaceAnalytics | null>(null);
+  const [days, setDays] = useState<7 | 14 | 30>(7);
   const [loading, setLoading] = useState(true);
   const [wsModalOpen, setWsModalOpen] = useState(false);
 
@@ -47,7 +52,7 @@ export function DashboardPage() {
     }
     try {
       const data = await apiFetch<WorkspaceAnalytics>(
-        `/api/workspaces/${activeWorkspace._id}/analytics`
+        `/api/workspaces/${activeWorkspace._id}/analytics?days=${days}`
       );
       setAnalytics(data);
     } catch {
@@ -55,7 +60,7 @@ export function DashboardPage() {
     } finally {
       setLoading(false);
     }
-  }, [activeWorkspace]);
+  }, [activeWorkspace, days]);
 
   useEffect(() => {
     setLoading(true);
@@ -63,7 +68,7 @@ export function DashboardPage() {
   }, [loadAnalytics]);
 
   useEffect(() => {
-    const socket = getSocket();
+    const socket = getSocket() || connectSocket();
     if (!socket) return;
     const refresh = () => loadAnalytics();
     socket.on('task:created', refresh);
@@ -105,7 +110,6 @@ export function DashboardPage() {
 
   return (
     <div className="space-y-6">
-      {/* Greeting Banner */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="font-display font-bold text-2xl sm:text-3xl tracking-tight">
@@ -126,7 +130,6 @@ export function DashboardPage() {
         </div>
       </div>
 
-      {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="rounded-2xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-obsidian-900 p-5">
           <div className="flex items-center justify-between">
@@ -175,17 +178,31 @@ export function DashboardPage() {
         </div>
       </div>
 
-      {/* Charts Row */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 rounded-2xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-obsidian-900 p-6">
-          <div className="flex items-center justify-between mb-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
             <div>
               <h2 className="font-display font-bold text-base flex items-center gap-2">
-                <TrendingUp className="w-4 h-4 text-indigo-500" /> 7-Day Task Velocity
+                <TrendingUp className="w-4 h-4 text-indigo-500" /> {days}-Day Task Velocity
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Tasks created vs. completed over the past week
+                Tasks created vs. completed over the selected window
               </p>
+            </div>
+            <div className="inline-flex rounded-xl bg-slate-100 dark:bg-white/[0.05] p-1">
+              {([7, 14, 30] as const).map((d) => (
+                <button
+                  key={d}
+                  onClick={() => setDays(d)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors ${
+                    days === d
+                      ? 'bg-white dark:bg-obsidian-800 text-slate-900 dark:text-white shadow-sm'
+                      : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {d}d
+                </button>
+              ))}
             </div>
           </div>
           <div className="h-64">
@@ -203,15 +220,7 @@ export function DashboardPage() {
                 </defs>
                 <XAxis dataKey="day" stroke="#94A3B8" fontSize={12} tickLine={false} axisLine={false} />
                 <YAxis stroke="#94A3B8" fontSize={12} tickLine={false} axisLine={false} allowDecimals={false} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#141925',
-                    border: '1px solid rgba(255,255,255,0.1)',
-                    borderRadius: '12px',
-                    color: '#F8FAFC',
-                    fontSize: '12px',
-                  }}
-                />
+                <Tooltip contentStyle={tooltipStyle} />
                 <Area type="monotone" dataKey="created" stroke="#6366F1" fillOpacity={1} fill="url(#createdGrad)" strokeWidth={2} name="Created" />
                 <Area type="monotone" dataKey="completed" stroke="#10B981" fillOpacity={1} fill="url(#completedGrad)" strokeWidth={2} name="Completed" />
               </AreaChart>
@@ -222,30 +231,22 @@ export function DashboardPage() {
         <div className="rounded-2xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-obsidian-900 p-6">
           <h2 className="font-display font-bold text-base">Task Status Distribution</h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">Current breakdown across workflow</p>
-          <div className="h-48">
+          <div className="h-44">
             <ResponsiveContainer width="100%" height="100%">
               <PieChart>
                 <Pie
                   data={analytics?.statusBreakdown || []}
                   dataKey="value"
                   nameKey="name"
-                  innerRadius={52}
-                  outerRadius={76}
+                  innerRadius={48}
+                  outerRadius={72}
                   paddingAngle={4}
                 >
                   {(analytics?.statusBreakdown || []).map((entry) => (
                     <Cell key={entry.key} fill={entry.color} />
                   ))}
                 </Pie>
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#141925',
-                    border: '1px solid rgba(255,255,255,0.1)',
-                    borderRadius: '12px',
-                    color: '#F8FAFC',
-                    fontSize: '12px',
-                  }}
-                />
+                <Tooltip contentStyle={tooltipStyle} />
               </PieChart>
             </ResponsiveContainer>
           </div>
@@ -263,8 +264,26 @@ export function DashboardPage() {
         </div>
       </div>
 
-      {/* Bottom Row: Upcoming Deadlines + Project Progress */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="rounded-2xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-obsidian-900 p-6">
+          <h2 className="font-display font-bold text-base">Priority Breakdown</h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">Tasks segmented by urgency</p>
+          <div className="h-48">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={analytics?.priorityBreakdown || []}>
+                <XAxis dataKey="name" stroke="#94A3B8" fontSize={12} tickLine={false} axisLine={false} />
+                <YAxis stroke="#94A3B8" fontSize={12} tickLine={false} axisLine={false} allowDecimals={false} />
+                <Tooltip contentStyle={tooltipStyle} />
+                <Bar dataKey="value" name="Tasks" radius={[6, 6, 0, 0]}>
+                  {(analytics?.priorityBreakdown || []).map((entry) => (
+                    <Cell key={entry.name} fill={entry.color} />
+                  ))}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+
         <div className="rounded-2xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-obsidian-900 p-6">
           <div className="flex items-center justify-between mb-4">
             <h2 className="font-display font-bold text-base flex items-center gap-2">
